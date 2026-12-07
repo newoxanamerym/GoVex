@@ -187,6 +187,7 @@ GoVex is **early-stage and experimental**. APIs and syntax may evolve based on r
 - `govex/styles`: typed styles with breakpoints, `Hover`/`Focus`/`Dark` states and layout helpers
 - Multi-file apps through `_mod.gox`, with ordinary Go packages as services
 - Compiler diagnostics, for example a warning when a style reads reactive state only at mount time (use `derived` instead)
+- [In-memory component tests](docs/testing-components.md) for rendered HTML, styles, bound inputs, and handlers
 - LSP and a VS Code extension
 
 ### Not covered yet (help wanted)
@@ -194,7 +195,6 @@ GoVex is **early-stage and experimental**. APIs and syntax may evolve based on r
 - Routing and multi-page navigation
 - Data loading and asynchronous work from components
 - Persistence patterns beyond in-memory services
-- Testing components
 - Deployment guides for the standalone binary
 - Editor support beyond VS Code
 
