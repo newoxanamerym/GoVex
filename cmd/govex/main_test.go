@@ -98,3 +98,39 @@ export component App() {
 		t.Fatalf("expected standalone generated file: %v", err)
 	}
 }
+
+func TestRunCheckProject(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// check must not invoke the Go toolchain or write generated output.
+	t.Setenv("PATH", t.TempDir())
+	write("App.gox", "mod app\nexport component App() { return <h1>Hello</h1> }")
+	if err := runCheck([]string{dir}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("unexpected project contents after check: %v, %v", entries, err)
+	}
+
+	write("_mod.gox", "map {\n  root -> \"./missing.gox\"\n}")
+	if err := runCheck([]string{dir}); err == nil || !strings.Contains(err.Error(), "E020") {
+		t.Fatalf("expected an alias diagnostic, got %v", err)
+	}
+	write("_mod.gox", "map {\n  root -> \"./App.gox\"\n}")
+	write("App.gox", "mod app\ncomponent App() { return <h1>Hello</h1> }")
+	if err := runCheck([]string{dir}); err == nil || !strings.Contains(err.Error(), "must be exported") {
+		t.Fatalf("expected an entrypoint error, got %v", err)
+	}
+	write("A.gox", "mod a\nfrom \"unknown\" use { Missing }")
+	write("B.gox", "mod b\nfrom \"unknown\" use { Missing }")
+	if err := runCheck([]string{dir}); err == nil || !strings.Contains(err.Error(), "A.gox") ||
+		!strings.Contains(err.Error(), "B.gox") || !strings.Contains(err.Error(), "E001") {
+		t.Fatalf("expected diagnostics from both sources, got %v", err)
+	}
+}

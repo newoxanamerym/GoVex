@@ -76,6 +76,7 @@ The entrypoint file must be named `App.gox` and must declare `export component A
 
 | Command | Description |
 | --- | --- |
+| `govex check [dir]` | Checks the project's Vex sources, aliases and entrypoint without writing generated files or running the Go toolchain. Defaults to the current directory. Warnings are reported; errors give a non-zero exit status. |
 | `govex dev [dir] [--port \| -p 3000]` | Starts the hot-reload dev proxy and watches `.gox`, `.go`, `.css`, and `_mod.gox` files. |
 | `govex build [dir] [-o \| --out <binary>]` | Compiles all `.gox` files via Vex and produces a stripped native production binary. |
 | `govex lsp` | Starts the GoVex Language Server over stdio (used by editor extensions). |

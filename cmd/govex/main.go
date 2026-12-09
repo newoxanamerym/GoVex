@@ -49,6 +49,11 @@ func main() {
 			os.Exit(1)
 		}
 
+	case "check":
+		if err := runCheck(os.Args[2:]); err != nil {
+			cli.PrintBuildError("Check Error", err)
+			os.Exit(1)
+		}
 	case "build":
 		dir := "."
 		outBin := ""
@@ -126,11 +131,31 @@ func printUsage() {
 
 Usage:
   govex dev [dir] [--port 3000]                    Start dev server with live reload & zero-downtime proxy
+  govex check [dir]                                Check project sources without building a binary
   govex build [dir] [-o <binary>]                  Compile .gox files with Vex and build a single native binary
   govex lsp                                        Start the GoVex Language Server (LSP over stdio)
   govex parse <file.gox> [--json]                  Parse a .gox file and inspect its AST & resolved imports
   govex compile <file.gox> [--out <dir>] [--stdout] Compile a .gox file to Go using Vex
   govex version                                    Print the GoVex CLI version`)
+}
+
+func runCheck(args []string) error {
+	dir := "."
+	if len(args) > 1 || (len(args) == 1 && strings.HasPrefix(args[0], "-")) {
+		return fmt.Errorf("usage: govex check [dir]")
+	}
+	if len(args) == 1 {
+		dir = args[0]
+	}
+	b, err := cli.NewBuilder(dir)
+	if err != nil {
+		return err
+	}
+	checked, err := b.Check()
+	if err == nil {
+		fmt.Printf("Checked %d .gox file(s)\n", checked)
+	}
+	return err
 }
 
 func runBuild(dir, outBin string) error {

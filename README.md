@@ -163,6 +163,8 @@ go build -o govex ./cmd/govex
 go run ./cmd/govex dev examples/hello --port 6543
 ```
 
+To check the example's Vex sources without building a binary, run `go run ./cmd/govex check examples/hello`.
+
 Build a production standalone binary:
 
 ```bash

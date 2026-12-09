@@ -3,6 +3,7 @@ package cli
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"go/ast"
 	goparser "go/parser"
@@ -73,11 +74,83 @@ func NewBuilder(projectDir string) (*Builder, error) {
 // CompileGox scans ProjectDir for `.gox` files and compiles only those whose content changed.
 func (b *Builder) CompileGox() (compiled int, skipped int, elapsed time.Duration, err error) {
 	start := time.Now()
+	err = b.walkGox(func(path string, opts vex.Options) error {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(data)
+		hash := hex.EncodeToString(sum[:])
+
+		if b.hashes[path] == hash {
+			skipped++
+			return nil
+		}
+
+		if _, err := vex.CompileFile(path, b.GenDir, opts); err != nil {
+			return err
+		}
+		if astFile, parseErr := parser.Parse(string(data)); parseErr == nil {
+			lintOpts := opts
+			lintOpts.SourceFile = path
+			for _, w := range vex.Lint(astFile, lintOpts) {
+				fmt.Printf("  %s %s\n", Yellow("⚠"), Yellow(w.Format()))
+			}
+		}
+		b.hashes[path] = hash
+		compiled++
+		return nil
+	})
+	elapsed = time.Since(start)
+	return compiled, skipped, elapsed, err
+}
+
+// Check validates project sources with Vex without writing generated files or running Go.
+func (b *Builder) Check() (int, error) {
+	if err := b.validateGoFiles(); err != nil {
+		return 0, err
+	}
+	checked := 0
+	var fileErrors []error
+	err := b.walkGox(func(path string, opts vex.Options) error {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		file, err := parser.Parse(string(data))
+		if err != nil {
+			fileErrors = append(fileErrors, fmt.Errorf("vex parse %s: %w", path, err))
+			return nil
+		}
+		opts.SourceFile, opts.SourceDir = path, filepath.Dir(path)
+		opts.PackageName = vex.EffectiveModuleName(path, file.Module, opts.ModFile)
+		if _, err := vex.Compile(file, opts); err != nil {
+			fileErrors = append(fileErrors, fmt.Errorf("vex compile %s: %w", path, err))
+			return nil
+		}
+		for _, w := range vex.Lint(file, opts) {
+			fmt.Printf("  %s %s\n", Yellow("⚠"), Yellow(w.Format()))
+		}
+		checked++
+		return nil
+	})
+	if len(fileErrors) > 0 {
+		return checked, errors.Join(append(fileErrors, err)...)
+	}
+	if err == nil && !b.HasCustomMain {
+		_, err = b.loadEntrypoint()
+	}
+	return checked, err
+}
+
+// walkGox visits sources in the same scope and module context for check and build.
+func (b *Builder) walkGox(visit func(string, vex.Options) error) error {
 	var mf *modfile.ModFile
 	if hasModFile(b.ProjectDir) {
+		var err error
 		mf, err = modfile.Load(b.ProjectDir)
 		if err != nil {
-			return 0, 0, time.Since(start), err
+			return err
 		}
 		for _, w := range mf.Warnings {
 			fmt.Printf("  %s %s\n", Yellow("⚠"), Yellow(w.Format()))
@@ -128,7 +201,7 @@ func (b *Builder) CompileGox() (compiled int, skipped int, elapsed time.Duration
 		return false
 	}
 
-	err = filepath.WalkDir(b.ProjectDir, func(path string, d fs.DirEntry, walkErr error) error {
+	return filepath.WalkDir(b.ProjectDir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -146,40 +219,14 @@ func (b *Builder) CompileGox() (compiled int, skipped int, elapsed time.Duration
 			return nil
 		}
 
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		sum := sha256.Sum256(data)
-		hash := hex.EncodeToString(sum[:])
-
-		if b.hashes[path] == hash {
-			skipped++
-			return nil
-		}
-
 		opts := vex.DefaultOptions()
 		opts.ModFile = mf
 		opts.GenModule = genMod
 		opts.UserModule = userMod
 		opts.ProjectDir = b.ProjectDir
 
-		if _, err := vex.CompileFile(path, b.GenDir, opts); err != nil {
-			return err
-		}
-		if astFile, parseErr := parser.Parse(string(data)); parseErr == nil {
-			lintOpts := opts
-			lintOpts.SourceFile = path
-			for _, w := range vex.Lint(astFile, lintOpts) {
-				fmt.Printf("  %s %s\n", Yellow("⚠"), Yellow(w.Format()))
-			}
-		}
-		b.hashes[path] = hash
-		compiled++
-		return nil
+		return visit(path, opts)
 	})
-	elapsed = time.Since(start)
-	return compiled, skipped, elapsed, err
 }
 
 // Build runs incremental Vex compilation followed by `go build`.
@@ -447,26 +494,32 @@ func (b *Builder) ensureProjectWorkspace(hasRootGoMod bool, userModName, extraDi
 	return writeIfChanged(workPath, []byte(content))
 }
 
-// ensureAutoMain generates `.gox/go.mod` and `.gox/main.go` mounting either `_app.gox` router or root component.
-func (b *Builder) ensureAutoMain() error {
+// loadEntrypoint validates the component or router used by the generated main.
+func (b *Builder) loadEntrypoint() (*parser.File, error) {
 	rootPath, err := b.findRootGox()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	data, err := os.ReadFile(rootPath)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	astFile, err := parser.Parse(string(data))
 	if err != nil {
-		return fmt.Errorf("parse root %s: %w", rootPath, err)
+		return nil, fmt.Errorf("parse root %s: %w", rootPath, err)
 	}
 
 	if astFile.App != nil || len(astFile.Routes) > 0 {
-		return b.ensureRouterAutoMain(rootPath, astFile)
+		if astFile.Module != "__app__" {
+			return nil, fmt.Errorf("app manifest %s must declare `mod __app__` (got `mod %s`)", rootPath, astFile.Module)
+		}
+		if len(astFile.Routes) == 0 {
+			return nil, fmt.Errorf("app manifest %s must declare a `routes { ... }` block", rootPath)
+		}
+		return astFile, nil
 	}
 	if filepath.Base(rootPath) != "App.gox" {
-		return fmt.Errorf("root entrypoint must be named App.gox (or declare `mod __app__` with `routes { ... }`, got %s)", filepath.Base(rootPath))
+		return nil, fmt.Errorf("root entrypoint must be named App.gox (or declare `mod __app__` with `routes { ... }`, got %s)", filepath.Base(rootPath))
 	}
 
 	var rootComp *parser.Component
@@ -477,13 +530,26 @@ func (b *Builder) ensureAutoMain() error {
 		}
 	}
 	if rootComp == nil {
-		return fmt.Errorf("root file %s must declare `export component App()` (or `mod __app__` with `app`/`routes`)", rootPath)
+		return nil, fmt.Errorf("root file %s must declare `export component App()` (or `mod __app__` with `app`/`routes`)", rootPath)
 	}
 	if !rootComp.Exported {
-		return fmt.Errorf("root component App() in %s must be exported: use `export component App()`", rootPath)
+		return nil, fmt.Errorf("root component App() in %s must be exported: use `export component App()`", rootPath)
 	}
 	if len(rootComp.Params) > 0 {
-		return fmt.Errorf("root component App() must take no parameters")
+		return nil, fmt.Errorf("root component App() must take no parameters")
+	}
+
+	return astFile, nil
+}
+
+// ensureAutoMain generates `.gox/go.mod` and `.gox/main.go` mounting either `_app.gox` router or root component.
+func (b *Builder) ensureAutoMain() error {
+	astFile, err := b.loadEntrypoint()
+	if err != nil {
+		return err
+	}
+	if astFile.App != nil || len(astFile.Routes) > 0 {
+		return b.ensureRouterAutoMain(astFile)
 	}
 
 	if err := b.EnsureGoMod(); err != nil {
@@ -504,26 +570,19 @@ import (
 
 func main() {
 	app := server.New(%q, func(ctx *goxrt.Context) goxrt.Component {
-		return rootpkg.New%s(ctx)
+		return rootpkg.NewApp(ctx)
 	})
 	if err := app.ListenAndServe(":3000"); err != nil {
 		log.Fatal(err)
 	}
 }
-`, astFile.Module, appTitle, rootComp.Name)
+`, astFile.Module, appTitle)
 
 	mainPath := filepath.Join(b.WorkDir, "main.go")
 	return writeIfChanged(mainPath, []byte(mainContent))
 }
 
-func (b *Builder) ensureRouterAutoMain(rootPath string, astFile *parser.File) error {
-	if astFile.Module != "__app__" {
-		return fmt.Errorf("app manifest %s must declare `mod __app__` (got `mod %s`)", rootPath, astFile.Module)
-	}
-	if len(astFile.Routes) == 0 {
-		return fmt.Errorf("app manifest %s must declare a `routes { ... }` block", rootPath)
-	}
-
+func (b *Builder) ensureRouterAutoMain(astFile *parser.File) error {
 	if err := b.EnsureGoMod(); err != nil {
 		return err
 	}
