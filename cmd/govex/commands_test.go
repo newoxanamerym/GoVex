@@ -1,0 +1,137 @@
+package main
+
+import (
+	"encoding/json"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// Capture the command's two output streams separately. Use files rather than
+// pipes so a large generated source file cannot block waiting for a reader.
+func invokeCLI(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	capture := func(name string) *os.File {
+		t.Helper()
+		f, err := os.Create(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { f.Close() })
+		return f
+	}
+	stdout, stderr := capture("stdout"), capture("stderr")
+	oldOut, oldErr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = stdout, stderr
+	defer func() { os.Stdout, os.Stderr = oldOut, oldErr }()
+
+	code := run(args)
+	read := func(f *os.File) string {
+		t.Helper()
+		data, err := os.ReadFile(f.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	return code, read(stdout), read(stderr)
+}
+
+func TestCLIUsageAndVersion(t *testing.T) {
+	for _, arg := range []string{"version", "-v", "--version"} {
+		code, out, errOut := invokeCLI(t, arg)
+		if code != 0 || out != "govex "+Version+"\n" || errOut != "" {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q", arg, code, out, errOut)
+		}
+	}
+	for _, arg := range []string{"help", "-h", "--help"} {
+		code, out, errOut := invokeCLI(t, arg)
+		if code != 0 || !strings.Contains(out, "govex parse <file.gox>") || errOut != "" {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q", arg, code, out, errOut)
+		}
+	}
+}
+
+func TestCLIArgumentErrors(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.gox")
+	for _, tc := range []struct {
+		name           string
+		args           []string
+		stdout, stderr string
+	}{
+		{"no command", nil, "Usage:", ""},
+		{"unknown command", []string{"bogus"}, "Usage:", `unknown command "bogus"`},
+		{"parse without file", []string{"parse"}, "", "usage: govex parse"},
+		{"compile without file", []string{"compile"}, "", "usage: govex compile"},
+		{"parse missing path", []string{"parse", missing}, "", missing},
+		{"compile missing path", []string{"compile", missing}, "", missing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out, errOut := invokeCLI(t, tc.args...)
+			if code == 0 || !strings.Contains(out, tc.stdout) || !strings.Contains(errOut, tc.stderr) {
+				t.Errorf("exit %d, stdout %q, stderr %q", code, out, errOut)
+			}
+		})
+	}
+}
+
+func TestCLIParseAndCompile(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "App.gox")
+	if err := os.WriteFile(src, []byte("mod app\nexport component App() { return <h1>Hello</h1> }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	success := func(args ...string) string {
+		t.Helper()
+		code, out, errOut := invokeCLI(t, args...)
+		if code != 0 || errOut != "" {
+			t.Fatalf("%v: exit %d, stderr %q", args, code, errOut)
+		}
+		return out
+	}
+	out := success("parse", src)
+	if !strings.Contains(out, "Module: app") || !strings.Contains(out, "App (exported=true") {
+		t.Errorf("unexpected parse output: %s", out)
+	}
+	var ast struct {
+		Module     string
+		Components []struct{ Name string }
+	}
+	if err := json.Unmarshal([]byte(success("parse", src, "--json")), &ast); err != nil {
+		t.Fatal(err)
+	}
+	if ast.Module != "app" || len(ast.Components) != 1 || ast.Components[0].Name != "App" {
+		t.Errorf("unexpected JSON AST: %+v", ast)
+	}
+
+	gen := filepath.Join(dir, "generated")
+	for _, tail := range [][]string{{"--out"}, {"--out", "--stdout"}, {"--out", "--out"}} {
+		// Request stdout first: even if the invalid flags are accidentally
+		// accepted, this test won't write output into the source checkout.
+		args := append([]string{"compile", src, "--stdout"}, tail...)
+		code, _, errOut := invokeCLI(t, args...)
+		if code == 0 || !strings.Contains(errOut, "--out") {
+			t.Errorf("%v: expected a missing directory error, got exit %d, stderr %q", args, code, errOut)
+		}
+	}
+	source := success("compile", src, "--out", gen, "--stdout")
+	if _, err := os.Stat(gen); !os.IsNotExist(err) {
+		t.Fatalf("--stdout should not create the output directory: stat error %v", err)
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), "", source, 0)
+	if err != nil || file.Name.Name != "app" {
+		t.Fatalf("--stdout did not produce Go source in package app: %v\n%s", err, source)
+	}
+	success("compile", src, "--out", gen)
+	saved, err := os.ReadFile(filepath.Join(gen, "app", "app_gox.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(saved) != source {
+		t.Error("--out and --stdout produced different Go source")
+	}
+}

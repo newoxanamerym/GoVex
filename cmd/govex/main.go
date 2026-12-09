@@ -20,110 +20,117 @@ import (
 var Version = "dev"
 
 func main() {
-	if len(os.Args) < 2 {
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	if len(args) == 0 {
 		printUsage()
-		os.Exit(1)
+		return 1
 	}
 
-	switch os.Args[1] {
+	switch args[0] {
 	case "dev":
 		dir := "."
 		port := 3000
-		for i := 2; i < len(os.Args); i++ {
-			switch os.Args[i] {
+		for i := 1; i < len(args); i++ {
+			switch args[i] {
 			case "--port", "-p":
-				if i+1 < len(os.Args) {
-					if p, err := strconv.Atoi(os.Args[i+1]); err == nil {
+				if i+1 < len(args) {
+					if p, err := strconv.Atoi(args[i+1]); err == nil {
 						port = p
 					}
 					i++
 				}
 			default:
 				if dir == "." {
-					dir = os.Args[i]
+					dir = args[i]
 				}
 			}
 		}
 		if err := cli.RunDev(cli.DevOptions{ProjectDir: dir, Port: port}); err != nil {
 			fmt.Fprintf(os.Stderr, "govex dev error: %v\n", err)
-			os.Exit(1)
+			return 1
 		}
 
 	case "check":
-		if err := runCheck(os.Args[2:]); err != nil {
+		if err := runCheck(args[1:]); err != nil {
 			cli.PrintBuildError("Check Error", err)
-			os.Exit(1)
+			return 1
 		}
 	case "build":
 		dir := "."
 		outBin := ""
-		for i := 2; i < len(os.Args); i++ {
-			switch os.Args[i] {
+		for i := 1; i < len(args); i++ {
+			switch args[i] {
 			case "-o", "--out":
-				if i+1 < len(os.Args) {
-					outBin = os.Args[i+1]
+				if i+1 < len(args) {
+					outBin = args[i+1]
 					i++
 				}
 			default:
 				if dir == "." {
-					dir = os.Args[i]
+					dir = args[i]
 				}
 			}
 		}
 		if err := runBuild(dir, outBin); err != nil {
 			cli.PrintBuildError("Build Error", err)
-			os.Exit(1)
+			return 1
 		}
 
 	case "lsp":
 		if err := lsp.NewServer(os.Stdin, os.Stdout).Serve(); err != nil {
 			fmt.Fprintf(os.Stderr, "govex lsp error: %v\n", err)
-			os.Exit(1)
+			return 1
 		}
 
 	case "parse":
-		if len(os.Args) < 3 {
+		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "usage: govex parse <file.gox> [--json]")
-			os.Exit(1)
+			return 1
 		}
-		filePath := os.Args[2]
-		asJSON := len(os.Args) > 3 && os.Args[3] == "--json"
+		filePath := args[1]
+		asJSON := len(args) > 2 && args[2] == "--json"
 		if err := runParse(filePath, asJSON); err != nil {
 			fmt.Fprintf(os.Stderr, "govex parse error: %v\n", err)
-			os.Exit(1)
+			return 1
 		}
 	case "compile":
-		if len(os.Args) < 3 {
+		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "usage: govex compile <file.gox> [--out <dir>] [--stdout]")
-			os.Exit(1)
+			return 1
 		}
-		filePath := os.Args[2]
+		filePath := args[1]
 		outDir := ".gox/gen"
 		toStdout := false
-		for i := 3; i < len(os.Args); i++ {
-			switch os.Args[i] {
+		for i := 2; i < len(args); i++ {
+			switch args[i] {
 			case "--stdout":
 				toStdout = true
 			case "--out":
-				if i+1 < len(os.Args) {
-					outDir = os.Args[i+1]
-					i++
+				if i+1 == len(args) || args[i+1] == "--stdout" || args[i+1] == "--out" {
+					fmt.Fprintln(os.Stderr, "govex compile: --out requires a directory")
+					return 1
 				}
+				i++
+				outDir = args[i]
 			}
 		}
 		if err := runCompile(filePath, outDir, toStdout); err != nil {
 			fmt.Fprintf(os.Stderr, "vex compile error: %v\n", err)
-			os.Exit(1)
+			return 1
 		}
 	case "version", "-v", "--version":
 		fmt.Printf("govex %s\n", Version)
 	case "help", "-h", "--help":
 		printUsage()
 	default:
-		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", os.Args[1])
+		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", args[0])
 		printUsage()
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 func printUsage() {
