@@ -11,6 +11,16 @@
   let retryDelay = 150;
   let hasConnectedOnce = false;
   let activeTransition = null;
+  let clientSeq = 0;
+  let lastAck = 0;
+  const debounceTimers = new Map();
+
+  function clearAllDebounces() {
+    for (const timer of debounceTimers.values()) {
+      clearTimeout(timer);
+    }
+    debounceTimers.clear();
+  }
 
   // Mirrors the WebSocket lifecycle on #gox-root as data-gox-state, so apps can show an
   // offline or reconnecting banner in pure CSS, and announces each change on window.
@@ -51,6 +61,9 @@
       }
 
       if (msg.type === "patch") {
+        if (typeof msg.ack === "number" && msg.ack > lastAck) {
+          lastAck = msg.ack;
+        }
         const applyPatch = () => {
           if (typeof msg.title === "string" && msg.title !== "" && document.title !== msg.title) {
             document.title = msg.title;
@@ -170,15 +183,41 @@
     return fn(vars);
   }
 
-  // Collect all buffered [data-gox-bind] values
-  function collectBinds(scope) {
+  function readControlValue(el) {
+    return el.type === "checkbox" ? String(el.checked) : el.value;
+  }
+
+  // Collect all buffered [data-gox-bind] values and stamp sync tracking metadata
+  function collectBinds(scope, seq) {
     const binds = {};
     scope.querySelectorAll("[data-gox-bind]").forEach((el) => {
       const key = el.getAttribute("data-gox-bind");
       if (!key) return;
-      binds[key] = el.type === "checkbox" ? String(el.checked) : el.value;
+      const val = readControlValue(el);
+      binds[key] = val;
+      el.__goxLastSent = val;
+      if (seq > 0) {
+        el.__goxSentSeq = seq;
+      }
     });
     return binds;
+  }
+
+  function dispatchInputOrLiveBind(target) {
+    if (!root.contains(target)) return;
+    const seq = ++clientSeq;
+    const val = readControlValue(target);
+    target.__goxLastSent = val;
+    target.__goxSentSeq = seq;
+
+    if (target.hasAttribute("data-gox-on-input")) {
+      const id = target.getAttribute("data-gox-on-input");
+      send({ type: "event", id, value: val, seq, binds: collectBinds(root, seq) });
+      return;
+    }
+    if (target.hasAttribute("data-gox-live")) {
+      send({ type: "bind", seq, binds: collectBinds(root, seq) });
+    }
   }
 
   // Delegated click handler (client-only @js, SPA links, and server events)
@@ -208,7 +247,8 @@
     const srvTarget = e.target.closest("[data-gox-on-click]");
     if (srvTarget && root.contains(srvTarget)) {
       const id = srvTarget.getAttribute("data-gox-on-click");
-      send({ type: "event", id, binds: collectBinds(root) });
+      const seq = ++clientSeq;
+      send({ type: "event", id, seq, binds: collectBinds(root, seq) });
     }
   });
 
@@ -221,8 +261,87 @@
     const form = e.target.closest("[data-gox-on-submit]");
     if (!form || !root.contains(form)) return;
     e.preventDefault();
+    clearAllDebounces();
     const id = form.getAttribute("data-gox-on-submit");
-    send({ type: "event", id, binds: collectBinds(root) });
+    const seq = ++clientSeq;
+    send({ type: "event", id, seq, binds: collectBinds(root, seq) });
+  });
+
+  // Delegated input handler for client @js, onInput={...}, and debounced bind:live={...}
+  root.addEventListener("input", (e) => {
+    const jsTarget = e.target.closest("[data-gox-js-input]");
+    if (jsTarget && root.contains(jsTarget)) {
+      runJS(jsTarget.getAttribute("data-gox-js-input"), {}, false);
+    }
+
+    const target = e.target.closest("[data-gox-on-input], [data-gox-live]");
+    if (!target || !root.contains(target)) return;
+
+    const isDiscrete =
+      target.tagName === "SELECT" ||
+      (target.tagName === "INPUT" && (target.type === "checkbox" || target.type === "radio"));
+    if (isDiscrete && !target.hasAttribute("data-gox-on-input")) {
+      return;
+    }
+
+    const prevTimer = debounceTimers.get(target);
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+      debounceTimers.delete(target);
+    }
+
+    let delay = 150;
+    if (isDiscrete) {
+      delay = 0;
+    } else if (target.hasAttribute("data-gox-live")) {
+      const parsed = Number.parseInt(target.getAttribute("data-gox-live") || "150", 10);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        delay = parsed;
+      }
+    }
+
+    if (delay === 0) {
+      dispatchInputOrLiveBind(target);
+      return;
+    }
+    const timer = setTimeout(() => {
+      debounceTimers.delete(target);
+      dispatchInputOrLiveBind(target);
+    }, delay);
+    debounceTimers.set(target, timer);
+  });
+
+  // Delegated change handler for client @js, onChange={...}, and immediate live sync on commit/select/checkbox
+  root.addEventListener("change", (e) => {
+    const jsTarget = e.target.closest("[data-gox-js-change]");
+    if (jsTarget && root.contains(jsTarget)) {
+      runJS(jsTarget.getAttribute("data-gox-js-change"), {}, false);
+    }
+
+    const target = e.target.closest("[data-gox-on-change], [data-gox-live]");
+    if (!target || !root.contains(target)) return;
+
+    const prevTimer = debounceTimers.get(target);
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+      debounceTimers.delete(target);
+    }
+
+    const val = readControlValue(target);
+    if (target.hasAttribute("data-gox-on-change")) {
+      const id = target.getAttribute("data-gox-on-change");
+      const seq = ++clientSeq;
+      target.__goxLastSent = val;
+      target.__goxSentSeq = seq;
+      send({ type: "event", id, value: val, seq, binds: collectBinds(root, seq) });
+      return;
+    }
+    if (target.hasAttribute("data-gox-live") && target.__goxLastSent !== val) {
+      const seq = ++clientSeq;
+      target.__goxLastSent = val;
+      target.__goxSentSeq = seq;
+      send({ type: "bind", seq, binds: collectBinds(root, seq) });
+    }
   });
 
   // Lightweight DOM morphing (preserves focus & unchanged nodes)
@@ -265,27 +384,86 @@
     }
 
     if (cur.nodeType === Node.ELEMENT_NODE) {
-      // Sync attributes
+      const isTextControl =
+        cur.tagName === "TEXTAREA" ||
+        (cur.tagName === "INPUT" && cur.type !== "checkbox" && cur.type !== "radio");
+
+      let shouldSyncVal = true;
+      let nextVal = "";
+      if (isTextControl) {
+        const prevServerVal =
+          cur.__goxServerVal !== undefined
+            ? cur.__goxServerVal
+            : cur.tagName === "TEXTAREA"
+              ? cur.hasAttribute("value")
+                ? cur.getAttribute("value") ?? ""
+                : cur.defaultValue
+              : cur.getAttribute("value") ?? "";
+        nextVal =
+          cur.tagName === "TEXTAREA"
+            ? next.hasAttribute("value")
+              ? next.getAttribute("value") ?? ""
+              : next.textContent
+            : next.getAttribute("value") ?? "";
+
+        const isFocused = document.activeElement === cur;
+        const hasInFlight = (cur.__goxSentSeq || 0) > lastAck;
+        const userHasUnsentEdits =
+          cur.__goxLastSent === undefined
+            ? cur.value !== prevServerVal
+            : cur.value !== cur.__goxLastSent;
+        const serverChangedValue =
+          cur.__goxLastSent !== undefined
+            ? nextVal !== cur.__goxLastSent
+            : nextVal !== prevServerVal;
+
+        shouldSyncVal = !isFocused || (!hasInFlight && !userHasUnsentEdits && serverChangedValue);
+      }
+
+      // Sync attributes (skip value overwrite on focused text inputs with newer local edits)
       for (const attr of Array.from(next.attributes)) {
+        if (isTextControl && attr.name === "value" && !shouldSyncVal) {
+          continue;
+        }
         if (cur.getAttribute(attr.name) !== attr.value) {
           cur.setAttribute(attr.name, attr.value);
         }
       }
       for (const attr of Array.from(cur.attributes)) {
+        if (isTextControl && attr.name === "value" && !shouldSyncVal) {
+          continue;
+        }
         if (!next.hasAttribute(attr.name)) {
           cur.removeAttribute(attr.name);
         }
       }
 
-      // Keep form input values synced with server state
-      if (cur.tagName === "INPUT" || cur.tagName === "TEXTAREA") {
-        const nextVal = next.getAttribute("value") ?? "";
-        if (cur.value !== nextVal) {
+      if (isTextControl) {
+        cur.__goxServerVal = nextVal;
+        if (shouldSyncVal && cur.value !== nextVal) {
           cur.value = nextVal;
+        }
+        if (cur.tagName === "TEXTAREA") {
+          return;
+        }
+      } else if (cur.tagName === "INPUT" && (cur.type === "checkbox" || cur.type === "radio")) {
+        const hasInFlight = document.activeElement === cur && (cur.__goxSentSeq || 0) > lastAck;
+        if (!hasInFlight) {
+          cur.checked = next.hasAttribute("checked");
         }
       }
 
       morphChildren(cur, next);
+
+      if (cur.tagName === "SELECT" && next.hasAttribute("value")) {
+        const hasInFlight = document.activeElement === cur && (cur.__goxSentSeq || 0) > lastAck;
+        if (!hasInFlight) {
+          const selectVal = next.getAttribute("value") ?? "";
+          if (cur.value !== selectVal) {
+            cur.value = selectVal;
+          }
+        }
+      }
     }
   }
 
