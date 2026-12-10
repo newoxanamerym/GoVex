@@ -239,6 +239,9 @@ func TestInitProjectFlowTemplate(t *testing.T) {
 	if strings.Contains(string(homeBytes), "{{MOD}}") || !strings.Contains(string(homeBytes), `"flow-app/core/store"`) {
 		t.Fatalf("expected module placeholder substituted in Home.gox:\n%s", string(homeBytes))
 	}
+	if !strings.Contains(string(homeBytes), "onKeyDown") || !strings.Contains(string(homeBytes), `draft = ""`) {
+		t.Fatalf("expected Enter submit and draft reset in Home.gox:\n%s", string(homeBytes))
+	}
 
 	b, err := NewBuilder(dir)
 	if err != nil {
