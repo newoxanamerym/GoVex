@@ -219,6 +219,50 @@ func TestDerivedFlowsAndChaining(t *testing.T) {
 	}
 }
 
+func TestDerived3ReadsThreeSources(t *testing.T) {
+	a := Define("a", 1)
+	b := Define("b", 2)
+	c := Define("c", 3)
+	// Positional weights make swapped or misrouted arguments change the result.
+	combined := Derived3(a, b, c, func(x, y, z int) int { return x*100 + y*10 + z })
+
+	ctx := goxrt.NewContext()
+	h := combined.Use(ctx)
+	if h.Data != 123 {
+		t.Fatalf("unexpected initial Derived3 value: %d", h.Data)
+	}
+
+	a.Use(ctx).Ctrl.Set(4)
+	h.Sync()
+	if h.Data != 423 {
+		t.Fatalf("unexpected Derived3 value after updating first source: %d", h.Data)
+	}
+
+	b.Use(ctx).Ctrl.Set(20)
+	h.Sync()
+	if h.Data != 603 {
+		t.Fatalf("unexpected Derived3 value after updating second source: %d", h.Data)
+	}
+
+	c.Use(ctx).Ctrl.Set(7)
+	h.Sync()
+	if h.Data != 607 {
+		t.Fatalf("unexpected Derived3 value after updating third source: %d", h.Data)
+	}
+}
+
+func BenchmarkDerived3Value(b *testing.B) {
+	a := Define("a", 1)
+	bb := Define("b", 2)
+	c := Define("c", 3)
+	sum := Derived3(a, bb, c, func(x, y, z int) int { return x + y + z })
+	ctx := goxrt.NewContext()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = sum.Value(ctx)
+	}
+}
+
 func TestFlowBatching(t *testing.T) {
 	a := Define("a", 0)
 	b := Define("b", 0)

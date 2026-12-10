@@ -362,7 +362,7 @@ func (af *ActionFlow[S, A]) Use(ctx *goxrt.Context) *ActionHandle[S, A] {
 	return h
 }
 
-// DerivedFlow is a read-only computed flow derived from one or two upstream Readable flows.
+// DerivedFlow is a read-only computed flow derived from one, two, or three upstream Readable flows.
 type DerivedFlow[R any] struct {
 	compute func(ctx *goxrt.Context) R
 }
@@ -381,6 +381,15 @@ func Derived2[S1, S2, R any](s1 Readable[S1], s2 Readable[S2], compute func(S1, 
 	return &DerivedFlow[R]{
 		compute: func(ctx *goxrt.Context) R {
 			return compute(s1.readFor(ctx), s2.readFor(ctx))
+		},
+	}
+}
+
+// Derived3 creates a read-only flow computed from three upstream Readable flows.
+func Derived3[S1, S2, S3, R any](s1 Readable[S1], s2 Readable[S2], s3 Readable[S3], compute func(S1, S2, S3) R) *DerivedFlow[R] {
+	return &DerivedFlow[R]{
+		compute: func(ctx *goxrt.Context) R {
+			return compute(s1.readFor(ctx), s2.readFor(ctx), s3.readFor(ctx))
 		},
 	}
 }

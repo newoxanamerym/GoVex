@@ -112,13 +112,17 @@ When any session updates `Activity`, `pkg/flow` marks every active subscribed se
 
 ---
 
-## 4. Derived Flows (`flow.Derived`, `flow.Derived2`, `derived flow`)
+## 4. Derived Flows (`flow.Derived`, `flow.Derived2`, `flow.Derived3`, `derived flow`)
 
-Compute read-only derived values from one (`flow.Derived`) or two (`flow.Derived2`) upstream flows (including chaining on another `DerivedFlow` or `ActionFlow`):
+Compute read-only derived values from one (`flow.Derived`), two (`flow.Derived2`), or three (`flow.Derived3`) upstream flows (including chaining on another `DerivedFlow` or `ActionFlow`):
 
 ```go
 var CartCount = flow.Derived(store.Cart, func(s CartState) int {
     return len(s.Items)
+})
+
+var Summary = flow.Derived3(store.Cart, store.Discount, store.Tax, func(c CartState, d int, t int) int {
+    return c.Total - d + t
 })
 ```
 
