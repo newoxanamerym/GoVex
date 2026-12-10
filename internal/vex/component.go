@@ -44,6 +44,15 @@ func (c *compiler) emitComponent(comp *parser.Component) error {
 	c.buf.WriteString("\t}\n")
 	fmt.Fprintf(&c.buf, "\tcomp := &%s{Ctx: ctx}\n\n", structName)
 
+	c.boolStates = make(map[string]bool, len(comp.States))
+	for _, st := range comp.States {
+		t := strings.TrimSpace(st.Type)
+		initVal := strings.TrimSpace(st.Init)
+		if t == "bool" || initVal == "true" || initVal == "false" {
+			c.boolStates[st.Name] = true
+		}
+	}
+
 	// Pre-render the main view into a buffer so we discover all bind={...} fields and event handlers
 	var viewBuf bytes.Buffer
 	if err := c.emitView(&viewBuf, comp.View); err != nil {
@@ -74,7 +83,11 @@ func (c *compiler) emitComponent(comp *parser.Component) error {
 		}
 		fmt.Fprintf(&c.buf, "\t_ = %s\n", st.Name)
 		if c.boundFields[st.Name] {
-			fmt.Fprintf(&c.buf, "\tctx.RegisterBinder(%q, func(v string) { %s = v })\n", st.Name, st.Name)
+			if c.boolStates[st.Name] {
+				fmt.Fprintf(&c.buf, "\tctx.RegisterBinder(%q, func(v string) { %s = (v == \"true\") })\n", st.Name, st.Name)
+			} else {
+				fmt.Fprintf(&c.buf, "\tctx.RegisterBinder(%q, func(v string) { %s = v })\n", st.Name, st.Name)
+			}
 		}
 	}
 	if len(comp.States) > 0 {

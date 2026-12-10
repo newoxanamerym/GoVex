@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -238,22 +239,43 @@ func (c *compiler) emitAttr(w *bytes.Buffer, attr parser.Attr) error {
 		return nil
 
 	case parser.AttrExpr:
-		// Two-way buffered binding: bind={input}
-		if attr.Name == "bind" {
+		// Two-way form binding: buffered `bind={input}` or live debounced `bind:live={search}` / `bind:live:300={search}`
+		if isBind, isLive, debounceMs, err := parseBindAttr(attr.Name); isBind {
+			if err != nil {
+				return diag.Diagnostic{
+					File:     c.diagFile(),
+					Line:     attr.Line,
+					Code:     "E000",
+					Severity: diag.Error,
+					Message:  err.Error(),
+				}
+			}
 			varName := strings.TrimSpace(attr.Value)
 			c.boundFields[varName] = true
 			fmt.Fprintf(w, "\t\tif err := goxrt.WriteAttr(w, \"data-gox-bind\", %q); err != nil { return err }\n", varName)
-			fmt.Fprintf(w, "\t\tif err := goxrt.WriteAttr(w, \"value\", %s); err != nil { return err }\n", varName)
+			if isLive {
+				fmt.Fprintf(w, "\t\tif err := goxrt.WriteAttr(w, \"data-gox-live\", %q); err != nil { return err }\n", strconv.Itoa(debounceMs))
+			}
+			if c.boolStates[varName] {
+				fmt.Fprintf(w, "\t\tif %s { if _, err := io.WriteString(w, \" checked\"); err != nil { return err } }\n", varName)
+			} else {
+				fmt.Fprintf(w, "\t\tif err := goxrt.WriteAttr(w, \"value\", %s); err != nil { return err }\n", varName)
+			}
 			return nil
 		}
 
-		// Server-side event handler: onClick={...}, onSubmit={...}
+		// Server-side event handler: onClick={...}, onSubmit={...}, onInput={...}, onChange={...}
 		if strings.HasPrefix(attr.Name, "on") && len(attr.Name) > 2 && unicode.IsUpper(rune(attr.Name[2])) {
 			c.evtCounter++
 			eventName := strings.ToLower(strings.TrimPrefix(attr.Name, "on"))
-			handlerCall := translateHandlerExpr(attr.Value)
+			paramName, handlerCall := translateEventHandler(attr.Value)
 			fmt.Fprintf(w, "\t\t__evtID_%d := ctx.NextEventID()\n", c.evtCounter)
-			fmt.Fprintf(w, "\t\tctx.RegisterHandler(__evtID_%d, func(_ []any) { %s })\n", c.evtCounter, handlerCall)
+			if paramName != "" {
+				fmt.Fprintf(w, "\t\tctx.RegisterHandler(__evtID_%d, func(__args []any) { %s := \"\"; if len(__args) > 0 { if __v, ok := __args[0].(string); ok { %s = __v } }; %s })\n",
+					c.evtCounter, paramName, paramName, handlerCall)
+			} else {
+				fmt.Fprintf(w, "\t\tctx.RegisterHandler(__evtID_%d, func(_ []any) { %s })\n", c.evtCounter, handlerCall)
+			}
 			fmt.Fprintf(w, "\t\tif err := goxrt.WriteAttr(w, %q, __evtID_%d); err != nil { return err }\n", "data-gox-on-"+eventName, c.evtCounter)
 			return nil
 		}
@@ -264,4 +286,24 @@ func (c *compiler) emitAttr(w *bytes.Buffer, attr parser.Attr) error {
 		return nil
 	}
 	return nil
+}
+
+const defaultLiveBindDebounceMs = 150
+
+func parseBindAttr(name string) (isBind bool, isLive bool, debounceMs int, err error) {
+	if name == "bind" {
+		return true, false, 0, nil
+	}
+	if name == "bind:live" {
+		return true, true, defaultLiveBindDebounceMs, nil
+	}
+	if strings.HasPrefix(name, "bind:live:") {
+		rawMs := strings.TrimPrefix(name, "bind:live:")
+		ms, parseErr := strconv.Atoi(rawMs)
+		if parseErr != nil || ms < 0 {
+			return true, true, 0, fmt.Errorf("invalid %s debounce duration %q: expected non-negative milliseconds", name, rawMs)
+		}
+		return true, true, ms, nil
+	}
+	return false, false, 0, nil
 }

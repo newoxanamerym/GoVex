@@ -10,15 +10,33 @@ import (
 //   - `onCreate`                        -> `onCreate()`
 //   - `() => onRename(item.ID, title)`  -> `onRename(item.ID, title)`
 func translateHandlerExpr(expr string) string {
+	_, body := translateEventHandler(expr)
+	return body
+}
+
+// translateEventHandler extracts an optional single arrow parameter name along with the Go body statement.
+// For example `(v) => query = v` returns ("v", "query = v"), while `() => save()` returns ("", "save()").
+func translateEventHandler(expr string) (string, string) {
 	expr = strings.TrimSpace(expr)
 	if idx := strings.Index(expr, "=>"); idx != -1 {
-		return strings.TrimSpace(expr[idx+2:])
+		lhs := strings.TrimSpace(expr[:idx])
+		body := strings.TrimSpace(expr[idx+2:])
+		if strings.HasPrefix(lhs, "(") && strings.HasSuffix(lhs, ")") {
+			lhs = strings.TrimSpace(lhs[1 : len(lhs)-1])
+		}
+		if lhs != "" {
+			fields := strings.Fields(lhs)
+			if len(fields) >= 1 && isSimpleIdent(fields[0]) && fields[0] != "_" {
+				return fields[0], body
+			}
+		}
+		return "", body
 	}
 	// If it's a bare identifier (function reference), invoke it
 	if isSimpleIdent(expr) {
-		return expr + "()"
+		return "", expr + "()"
 	}
-	return expr
+	return "", expr
 }
 
 // translateExpr converts JSX sugar like `cond ? a : b` into `goxrt.Ternary(cond, a, b)`.
