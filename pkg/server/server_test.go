@@ -978,3 +978,194 @@ func TestLiveBindInputChangeAndCoalescing(t *testing.T) {
 	}
 	t.Fatalf("burst did not settle on final value q%d with ack %d; latest=%+v", totalBurst, finalSeq, latest)
 }
+
+type testCtxKey string
+
+type statusWrapperWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWrapperWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWrapperWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func TestMiddlewareContextAndRouteGuards(t *testing.T) {
+	const userKey testCtxKey = "user"
+
+	tree := goxrouter.NewTree()
+	_ = tree.Add("/", func(_ *goxrt.Context, _ *goxrouter.Nav, _ goxrouter.Params) (goxrt.Component, bool) {
+		return &staticTextComp{html: "<p>home</p>"}, true
+	})
+	_ = tree.Add("/login", func(_ *goxrt.Context, _ *goxrouter.Nav, _ goxrouter.Params) (goxrt.Component, bool) {
+		return &staticTextComp{html: "<p>login</p>"}, true
+	})
+	requireUser := func(ctx context.Context) (string, bool) {
+		u, _ := ctx.Value(userKey).(string)
+		if u == "" {
+			return "/login", false
+		}
+		return "", true
+	}
+	_ = tree.Add("/dashboard", func(ctx *goxrt.Context, _ *goxrouter.Nav, _ goxrouter.Params) (goxrt.Component, bool) {
+		u, _ := ctx.ReqCtx.Value(userKey).(string)
+		return &staticTextComp{html: fmt.Sprintf("<p>dashboard:%s</p>", u)}, true
+	}, goxrouter.WithGuards(requireUser))
+
+	app := NewWithRouter("MW", tree)
+	app.StaticFS = fstest.MapFS{
+		"app.txt": &fstest.MapFile{Data: []byte("static-ok")},
+	}
+
+	var order []string
+	var lastStatus atomic.Int32
+	app.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			order = append(order, "mw1")
+			sw := &statusWrapperWriter{ResponseWriter: w, status: http.StatusOK}
+			next.ServeHTTP(sw, r)
+			lastStatus.Store(int32(sw.status))
+		})
+	})
+	app.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			order = append(order, "mw2")
+			w.Header().Set("X-Middleware", "applied")
+			if u := r.Header.Get("X-User"); u != "" {
+				r = r.WithContext(context.WithValue(r.Context(), userKey, u))
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+
+	// 1. Static asset runs through middleware chain in registration order
+	recStatic := httptest.NewRecorder()
+	app.ServeHTTP(recStatic, httptest.NewRequest(http.MethodGet, "/app.txt", nil))
+	if recStatic.Code != http.StatusOK || recStatic.Body.String() != "static-ok" || recStatic.Header().Get("X-Middleware") != "applied" {
+		t.Fatalf("static with middleware failed: code=%d hdr=%q body=%q", recStatic.Code, recStatic.Header().Get("X-Middleware"), recStatic.Body.String())
+	}
+	if strings.Join(order, ",") != "mw1,mw2" {
+		t.Fatalf("middleware execution order = %v, want [mw1 mw2]", order)
+	}
+
+	// 2. Guarded SSR route redirects when middleware did not populate user context
+	recUnauth := httptest.NewRecorder()
+	app.ServeHTTP(recUnauth, httptest.NewRequest(http.MethodGet, "/dashboard", nil))
+	if recUnauth.Code != http.StatusFound || recUnauth.Header().Get("Location") != "/login" {
+		t.Fatalf("unauthenticated /dashboard: code=%d location=%q", recUnauth.Code, recUnauth.Header().Get("Location"))
+	}
+	if got := lastStatus.Load(); got != http.StatusFound {
+		t.Fatalf("wrapped ResponseWriter status = %d, want 302", got)
+	}
+
+	// 3. Guarded SSR route succeeds when middleware populates r.Context()
+	reqAuth := httptest.NewRequest(http.MethodGet, "/dashboard", nil)
+	reqAuth.Header.Set("X-User", "alice")
+	recAuth := httptest.NewRecorder()
+	app.ServeHTTP(recAuth, reqAuth)
+	if recAuth.Code != http.StatusOK || !strings.Contains(recAuth.Body.String(), "<p>dashboard:alice</p>") {
+		t.Fatalf("authenticated /dashboard: code=%d body=%s", recAuth.Code, recAuth.Body.String())
+	}
+
+	// 4. WebSocket route guard receives middleware context and Hijack works through ResponseWriter wrapper
+	ts := httptest.NewServer(app)
+	defer ts.Close()
+
+	dialWithUser := func(wsPath, user string) (net.Conn, *bufio.Reader) {
+		t.Helper()
+		conn, err := net.Dial("tcp", strings.TrimPrefix(ts.URL, "http://"))
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		keyBytes := make([]byte, 16)
+		_, _ = rand.Read(keyBytes)
+		wsKey := base64.StdEncoding.EncodeToString(keyBytes)
+		extra := ""
+		if user != "" {
+			extra = fmt.Sprintf("X-User: %s\r\n", user)
+		}
+		fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n%s\r\n", wsPath, wsKey, extra)
+		br := bufio.NewReader(conn)
+		statusLine, err := br.ReadString('\n')
+		if err != nil || !strings.Contains(statusLine, "101") {
+			conn.Close()
+			t.Fatalf("expected 101 Switching Protocols, got %q (err=%v)", statusLine, err)
+		}
+		for {
+			line, err := br.ReadString('\n')
+			if err != nil {
+				conn.Close()
+				t.Fatalf("read header: %v", err)
+			}
+			if line == "\r\n" {
+				break
+			}
+		}
+		return conn, br
+	}
+
+	connUnauth, brUnauth := dialWithUser("/_gox/ws?path=/dashboard", "")
+	defer connUnauth.Close()
+	msgUnauth := readTestWSMessage(t, brUnauth)
+	if !strings.Contains(msgUnauth.HTML, "<p>login</p>") || msgUnauth.URL != "/login" {
+		t.Fatalf("expected unauthenticated WS guard redirect to /login, got %+v", msgUnauth)
+	}
+
+	connAuth, brAuth := dialWithUser("/_gox/ws?path=/dashboard", "alice")
+	defer connAuth.Close()
+	msgAuth := readTestWSMessage(t, brAuth)
+	if !strings.Contains(msgAuth.HTML, "<p>dashboard:alice</p>") {
+		t.Fatalf("expected authenticated WS dashboard:alice, got %+v", msgAuth)
+	}
+}
+
+func TestCustomHandleAndHandleFunc(t *testing.T) {
+	app := New("CustomHandlers", func(ctx *goxrt.Context) goxrt.Component {
+		return &counterTestComp{ctx: ctx, count: 1, label: "GoVex"}
+	})
+	app.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Wrapped", "1")
+			next.ServeHTTP(w, r)
+		})
+	})
+	app.Handle("/webhooks/ping", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	app.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "healthy")
+	})
+
+	// Custom Handle endpoint
+	recHook := httptest.NewRecorder()
+	app.ServeHTTP(recHook, httptest.NewRequest(http.MethodPost, "/webhooks/ping", nil))
+	if recHook.Code != http.StatusOK || recHook.Body.String() != `{"ok":true}` || recHook.Header().Get("X-Wrapped") != "1" {
+		t.Fatalf("custom Handle failed: code=%d hdr=%q body=%q", recHook.Code, recHook.Header().Get("X-Wrapped"), recHook.Body.String())
+	}
+
+	// Custom HandleFunc endpoint
+	recHealth := httptest.NewRecorder()
+	app.ServeHTTP(recHealth, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+	if recHealth.Code != http.StatusOK || recHealth.Body.String() != "healthy" || recHealth.Header().Get("X-Wrapped") != "1" {
+		t.Fatalf("custom HandleFunc failed: code=%d hdr=%q body=%q", recHealth.Code, recHealth.Header().Get("X-Wrapped"), recHealth.Body.String())
+	}
+
+	// GoVex SSR and client.js routes continue serving cleanly
+	recRoot := httptest.NewRecorder()
+	app.ServeHTTP(recRoot, httptest.NewRequest(http.MethodGet, "/", nil))
+	if recRoot.Code != http.StatusOK || !strings.Contains(recRoot.Body.String(), "<span>GoVex:1</span>") {
+		t.Fatalf("SSR / failed alongside custom handlers: code=%d body=%s", recRoot.Code, recRoot.Body.String())
+	}
+
+	recJS := httptest.NewRecorder()
+	app.ServeHTTP(recJS, httptest.NewRequest(http.MethodGet, "/_gox/client.js", nil))
+	if recJS.Code != http.StatusOK || !strings.Contains(recJS.Body.String(), "morphRoot") {
+		t.Fatalf("/_gox/client.js failed alongside custom handlers: code=%d", recJS.Code)
+	}
+}

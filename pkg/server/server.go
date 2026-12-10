@@ -50,6 +50,8 @@ type App struct {
 	CSP            string                    // Optional Content-Security-Policy response header
 	activeSessions atomic.Int64
 	mux            *http.ServeMux
+	middlewares    []func(http.Handler) http.Handler
+	handler        http.Handler
 }
 
 const (
@@ -100,6 +102,7 @@ func New(title string, factory ComponentFactory) *App {
 		mux:         http.NewServeMux(),
 	}
 	app.initRoutes()
+	app.rebuildHandler()
 	return app
 }
 
@@ -114,6 +117,7 @@ func NewWithRouter(title string, tree *goxrouter.Tree) *App {
 		mux:         http.NewServeMux(),
 	}
 	app.initRoutes()
+	app.rebuildHandler()
 	return app
 }
 
@@ -121,6 +125,35 @@ func (a *App) initRoutes() {
 	a.mux.HandleFunc("/", a.handleIndex)
 	a.mux.HandleFunc("/_gox/client.js", a.handleClientJS)
 	a.mux.HandleFunc("/_gox/ws", a.handleWS)
+}
+
+func (a *App) rebuildHandler() {
+	var h http.Handler = a.mux
+	for i := len(a.middlewares) - 1; i >= 0; i-- {
+		h = a.middlewares[i](h)
+	}
+	a.handler = h
+}
+
+// Use appends standard Go HTTP middleware wrapping SSR, static, WebSocket, and custom handlers.
+// Middleware executes in registration order (the first added runs outermost).
+func (a *App) Use(mw ...func(http.Handler) http.Handler) {
+	for _, m := range mw {
+		if m != nil {
+			a.middlewares = append(a.middlewares, m)
+		}
+	}
+	a.rebuildHandler()
+}
+
+// Handle registers a custom HTTP handler for pattern on the underlying ServeMux.
+func (a *App) Handle(pattern string, handler http.Handler) {
+	a.mux.Handle(pattern, handler)
+}
+
+// HandleFunc registers a custom HTTP handler function for pattern on the underlying ServeMux.
+func (a *App) HandleFunc(pattern string, fn http.HandlerFunc) {
+	a.mux.HandleFunc(pattern, fn)
 }
 
 func (a *App) formatTitle(pageTitle string) string {
@@ -142,7 +175,11 @@ func (a *App) docLang() string {
 
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.applySecurityHeaders(w)
-	a.mux.ServeHTTP(w, r)
+	h := a.handler
+	if h == nil {
+		h = a.mux
+	}
+	h.ServeHTTP(w, r)
 }
 
 // ActiveSessions returns the number of currently active WebSocket tab sessions.

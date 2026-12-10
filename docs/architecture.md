@@ -65,6 +65,16 @@ During each render pass in `wsSession.pushPatch` and `handleIndex`:
 
 ---
 
+## HTTP Middleware & Custom Handlers
+
+`server.App` exposes standard Go HTTP extension hooks while keeping SSR, static asset serving, and `/_gox/ws` WebSocket upgrades on the same server:
+
+- `App.Use(mw ...func(http.Handler) http.Handler)` wraps the underlying `http.ServeMux` in registration order (first registered runs outermost) across SSR, static, WebSocket, and custom routes.
+- `upgradeWebSocket` uses `http.NewResponseController(w).Hijack()`, so middleware that wraps `http.ResponseWriter` while implementing `Unwrap() http.ResponseWriter` preserves WebSocket hijacking on `/_gox/ws`.
+- `App.Handle(pattern, handler)` and `App.HandleFunc(pattern, fn)` register custom endpoints on the underlying `http.ServeMux` alongside GoVex routes (`/` catch-all, `/_gox/client.js`, `/_gox/ws`).
+
+---
+
 ## Embedded SDK
 
 Standalone `govex` binaries embed the runtime, server, and styles packages via `pkg/embed.go`. When building a user project outside the GoVex source repository, `internal/cli/builder.go` extracts those sources into `.gox/_sdk/` and wires `.gox/go.mod` with:

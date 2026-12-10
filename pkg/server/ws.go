@@ -54,13 +54,11 @@ func upgradeWebSocket(w http.ResponseWriter, r *http.Request) (*wsConn, error) {
 		return nil, errors.New("ws: missing Sec-WebSocket-Key header")
 	}
 
-	hj, ok := w.(http.Hijacker)
-	if !ok {
-		return nil, errors.New("ws: response writer does not support hijacking")
-	}
-
-	conn, rw, err := hj.Hijack()
+	conn, rw, err := http.NewResponseController(w).Hijack()
 	if err != nil {
+		if errors.Is(err, http.ErrNotSupported) {
+			return nil, errors.New("ws: response writer does not support hijacking")
+		}
 		return nil, fmt.Errorf("ws: hijack: %w", err)
 	}
 
