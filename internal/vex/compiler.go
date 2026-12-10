@@ -125,6 +125,7 @@ type compiler struct {
 	evtCounter        int
 	childCounter      int
 	boundFields       map[string]bool
+	boolStates        map[string]bool
 	resolvedImports   []resolvedGoxImport
 	resolvedCSSFiles  []string
 	compSymbols       map[string]string            // Named JSX Tag -> Go ctor call, e.g. "Header" -> "ui.NewHeader"
@@ -180,6 +181,7 @@ func (c *compiler) compile() ([]byte, error) {
 		c.evtCounter = 0
 		c.childCounter = 0
 		c.boundFields = make(map[string]bool)
+		c.boolStates = make(map[string]bool)
 		if err := c.emitComponent(comp); err != nil {
 			return nil, err
 		}
