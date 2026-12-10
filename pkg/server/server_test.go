@@ -875,3 +875,106 @@ func TestWebSocketRejectsUnmaskedClientFrame(t *testing.T) {
 		t.Fatalf("expected unmasked client frame error, got: %v", err)
 	}
 }
+
+type liveInputTestComp struct {
+	ctx    *goxrt.Context
+	search string
+	cat    string
+}
+
+func (c *liveInputTestComp) Render(w io.Writer) error {
+	c.ctx.RegisterBinder("search", func(v string) { c.search = v })
+	evtID := c.ctx.NextEventID()
+	c.ctx.RegisterHandler(evtID, func(args []any) {
+		if len(args) > 0 {
+			if s, ok := args[0].(string); ok {
+				c.cat = s
+			}
+		}
+	})
+	_, err := fmt.Fprintf(w, `<div><input data-gox-bind="search" data-gox-live="150" value=%q /><select data-gox-on-change=%q value=%q></select><p>match:%s|cat:%s</p></div>`,
+		c.search, evtID, c.cat, c.search, c.cat)
+	return err
+}
+
+func TestLiveBindInputChangeAndCoalescing(t *testing.T) {
+	app := New("LiveTest", func(ctx *goxrt.Context) goxrt.Component {
+		return &liveInputTestComp{ctx: ctx}
+	})
+
+	// 1. client.js includes live input/change listeners and focused-element guard markers
+	recJS := httptest.NewRecorder()
+	app.ServeHTTP(recJS, httptest.NewRequest(http.MethodGet, "/_gox/client.js", nil))
+	js := recJS.Body.String()
+	for _, marker := range []string{
+		"data-gox-live",
+		"data-gox-on-input",
+		"data-gox-on-change",
+		"document.activeElement",
+		"lastAck",
+		"debounceTimers",
+	} {
+		if !strings.Contains(js, marker) {
+			t.Fatalf("expected %q in /_gox/client.js", marker)
+		}
+	}
+
+	ts := httptest.NewServer(app)
+	defer ts.Close()
+	conn, br := dialTestWS(t, ts.URL)
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+
+	initMsg := readTestWSMessage(t, br)
+	if !strings.Contains(initMsg.HTML, "match:|cat:") {
+		t.Fatalf("unexpected initial render: %+v", initMsg)
+	}
+	catEventID := "evt_1"
+
+	// 2. Live "bind" message updates bound field immediately and echoes Ack
+	sendTestWSMessage(t, conn, clientMessage{
+		Type:  "bind",
+		Seq:   1,
+		Binds: map[string]string{"search": "aurora"},
+	})
+	bindMsg := readTestWSMessage(t, br)
+	if bindMsg.Ack != 1 || !strings.Contains(bindMsg.HTML, "match:aurora|cat:") {
+		t.Fatalf("unexpected live bind patch: %+v", bindMsg)
+	}
+
+	// 3. "event" with Value passes args[0] to onChange/onInput handler and echoes Ack
+	sendTestWSMessage(t, conn, clientMessage{
+		Type:  "event",
+		ID:    catEventID,
+		Seq:   2,
+		Value: "backend",
+		Binds: map[string]string{"search": "aurora"},
+	})
+	evtMsg := readTestWSMessage(t, br)
+	if evtMsg.Ack != 2 || !strings.Contains(evtMsg.HTML, "match:aurora|cat:backend") {
+		t.Fatalf("unexpected event Value patch: %+v", evtMsg)
+	}
+
+	// 4. Burst exceeding wsEventQueueSize (64) coalesces binds and preserves the final value + Ack
+	const totalBurst = 90
+	const finalSeq = uint64(10 + totalBurst - 1)
+	for i := 0; i < totalBurst; i++ {
+		seq := uint64(10 + i)
+		sendTestWSMessage(t, conn, clientMessage{
+			Type:  "bind",
+			Seq:   seq,
+			Binds: map[string]string{"search": fmt.Sprintf("q%d", i+1)},
+		})
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	var latest serverMessage
+	for time.Now().Before(deadline) {
+		msg := readTestWSMessage(t, br)
+		latest = msg
+		if strings.Contains(msg.HTML, fmt.Sprintf("match:q%d|cat:backend", totalBurst)) && msg.Ack == finalSeq {
+			return
+		}
+	}
+	t.Fatalf("burst did not settle on final value q%d with ack %d; latest=%+v", totalBurst, finalSeq, latest)
+}

@@ -111,20 +111,21 @@ from "css" use { "reset.css", "theme.css" }
   derived summary string = selectedProject.Name + " (" + selectedProject.Status + ")"
   ```
   Ordinary Go variables declared in a component body (`:=`) run **once at mount**, whereas `derived` declarations are initialized at mount and **automatically recomputed at the start of every render** (while remaining accessible to both event handlers and JSX). Multiple `derived` declarations can chain onto earlier `state` or `derived` values in top-to-bottom order.
-- **Two-way form binding**:
+- **Two-way form binding (`bind` vs. `bind:live`)**:
+  - **Buffered (`bind={input}`)**: default for standard forms. Syncs field values on `click` or `submit` with zero WebSocket traffic while typing.
+  - **Live debounced (`bind:live={search}` / `bind:live:300={search}`)**: syncs automatically after typing pauses (default `150ms` debounce, or custom milliseconds), and syncs immediately on `change` for `<select>` and `bool` checkboxes (`<input type="checkbox" bind:live={onlyOpen} />`). Focused inputs preserve unsent edits and cursor position across in-flight server patches (`seq`/`ack` + `activeElement` guard).
   ```html
-  <input bind={input} placeholder="Search..." />
+  <input bind:live={search} placeholder="Search..." />
+  <input type="checkbox" bind:live={onlyOpen} />
   ```
-  Values sync on input in the browser and flush cleanly with the next server event or explicit interaction without interrupting typing focus.
 - **Server-side handlers**:
-  - Handler reference: `<button onClick={onSave}>Save</button>`
-  - Inline Go lambda: `<button onClick={() => onToggle(task.ID)}>Toggle</button>`
-  - Form submit: `<form onSubmit={onSave}>...</form>`
+  - Click & form submit: `<button type="button" onClick={onSave}>Save</button>`, `<button type="button" onClick={() => onToggle(task.ID)}>Toggle</button>`, `<form onSubmit={onSave}>...</form>`
+  - Live input & change events: `<input onInput={(v) => query = v} />` (debounced `150ms`), `<select onChange={(v) => filter = v}>...</select>`, or zero-arg handlers (`onChange={onCategory}`).
 - **Client-only events**:
   ```html
-  <button onClick={@js(document.body.classList.toggle("dark"))}>Toggle Theme</button>
+  <button type="button" onClick={@js(document.body.classList.toggle("dark"))}>Toggle Theme</button>
   ```
-  Runs directly in the browser with zero WebSocket round-trip.
+  Runs directly in the browser with zero WebSocket round-trip (`onClick`, `onInput`, `onChange`, etc. are all supported with `@js(...)`).
 
 ---
 
