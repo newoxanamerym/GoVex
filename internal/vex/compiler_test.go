@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/newoxanamerym/GoVex/internal/diag"
 	"github.com/newoxanamerym/GoVex/internal/modfile"
 	goxparser "github.com/newoxanamerym/GoVex/internal/parser"
 )
@@ -662,7 +663,7 @@ export component App() {
 		<div>
 			<span>{label}</span>
 			<span>{selectedCopy}</span>
-			<button onClick={onNext}>Next</button>
+			<button type="button" onClick={onNext}>Next</button>
 		</div>
 	)
 }
@@ -916,4 +917,164 @@ routes {
 	if !strings.Contains(string(slideCode), `Transitions:   "slide",`) {
 		t.Fatalf("expected Transitions: \"slide\" in compiled code:\n%s", string(slideCode))
 	}
+}
+
+func TestLintAccessibilityWarnings(t *testing.T) {
+	opts := DefaultOptions()
+	opts.SourceFile = "App.gox"
+
+	assertWarnings := func(t *testing.T, src string, want []struct {
+		code string
+		line int
+	}) {
+		t.Helper()
+		astFile, err := goxparser.Parse(src)
+		if err != nil {
+			t.Fatalf("Parse failed: %v\n%s", err, src)
+		}
+		warnings := Lint(astFile, opts)
+		if len(warnings) != len(want) {
+			t.Fatalf("expected %d warnings, got %d: %+v", len(want), len(warnings), warnings)
+		}
+		for i, w := range warnings {
+			if w.Severity != diag.Warning {
+				t.Errorf("warning[%d] severity = %v, want Warning", i, w.Severity)
+			}
+			if w.Code != want[i].code || w.Line != want[i].line {
+				t.Errorf("warning[%d] = (%s, line %d, msg=%q), want (%s, line %d)",
+					i, w.Code, w.Line, w.Message, want[i].code, want[i].line)
+			}
+		}
+	}
+
+	t.Run("W034_img_missing_alt_normal_goblock_and_early_return", func(t *testing.T) {
+		src := `mod app
+
+export component App(show bool) {
+	if show {
+		return <img src="/early.png" />
+	}
+	items := []string{"/one.png"}
+	return (
+		<div>
+			<img src="/hero.png" />
+			@go(for _, src := range items { <img src={src} /> })
+		</div>
+	)
+}
+`
+		assertWarnings(t, src, []struct {
+			code string
+			line int
+		}{
+			{"W034", 10},
+			{"W034", 11},
+			{"W034", 5},
+		})
+	})
+
+	t.Run("W035_button_missing_or_invalid_type", func(t *testing.T) {
+		src := `mod app
+
+export component App() {
+	return (
+		<div>
+			<button onClick={() => {}}>Missing</button>
+			<button type="invalid">Bad</button>
+		</div>
+	)
+}
+`
+		assertWarnings(t, src, []struct {
+			code string
+			line int
+		}{
+			{"W035", 6},
+			{"W035", 7},
+		})
+	})
+
+	t.Run("W036_links_and_router_link_checks", func(t *testing.T) {
+		src := `mod app
+
+import "govex/router"
+
+export component App() {
+	return (
+		<div>
+			<a onClick={() => {}}>JS action</a>
+			<a href="#" onClick={() => {}}>Hash click</a>
+			<a>Missing href</a>
+			<a to="/about">Wrong attr</a>
+			<router.Link>No to</router.Link>
+			<router.Link href="/about">Href on router.Link</router.Link>
+			<router.Link to="/about" onClick={() => {}}>Both to and onClick</router.Link>
+		</div>
+	)
+}
+`
+		assertWarnings(t, src, []struct {
+			code string
+			line int
+		}{
+			{"W036", 8},
+			{"W036", 9},
+			{"W036", 10},
+			{"W036", 11},
+			{"W036", 12},
+			{"W036", 13},
+			{"W036", 14},
+		})
+	})
+
+	t.Run("W036_aliased_router_link", func(t *testing.T) {
+		src := `mod app
+
+import r "govex/router"
+
+export component App() {
+	return <r.Link href="/x">Aliased</r.Link>
+}
+`
+		assertWarnings(t, src, []struct {
+			code string
+			line int
+		}{
+			{"W036", 6},
+		})
+	})
+
+	t.Run("zero_false_positives_on_valid_accessible_markup", func(t *testing.T) {
+		src := `mod app
+
+import "govex/router"
+
+export component Button() {
+	return <span>Custom component</span>
+}
+
+export component App(desc string, kind string, url string, id string) {
+	return (
+		<div>
+			<img src="/a.png" alt="Logo" />
+			<img src="/deco.png" alt="" />
+			<img src="/dyn.png" alt={desc} />
+			<button type="button" onClick={() => {}}>Click</button>
+			<button type="submit">Submit</button>
+			<button type="reset">Reset</button>
+			<button type={kind}>Dynamic</button>
+			<a href="/about">About</a>
+			<a href="#section">Section</a>
+			<a href={url}>Dynamic</a>
+			<a href="https://go.dev" onClick={() => {}}>Tracked outbound</a>
+			<a id="top"></a>
+			<router.Link to="/about">About</router.Link>
+			<router.Link to={"/u/" + id}>User</router.Link>
+			<Button>Hi</Button>
+		</div>
+	)
+}
+`
+		assertWarnings(t, src, nil)
+	})
 }
