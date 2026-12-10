@@ -378,6 +378,7 @@ func (a *App) handleIndex(w http.ResponseWriter, r *http.Request) {
 type clientMessage struct {
 	Type  string            `json:"type"`
 	ID    string            `json:"id"`
+	Seq   uint64            `json:"seq,omitempty"`
 	Path  string            `json:"path"`
 	Binds map[string]string `json:"binds"`
 	Value any               `json:"value"`
@@ -387,6 +388,7 @@ type clientMessage struct {
 type serverMessage struct {
 	Type    string         `json:"type"`
 	ID      string         `json:"id,omitempty"`
+	Ack     uint64         `json:"ack,omitempty"`
 	Target  string         `json:"target,omitempty"`
 	HTML    string         `json:"html,omitempty"`
 	CSS     *string        `json:"css,omitempty"`
@@ -405,24 +407,30 @@ type jsEvalResult struct {
 
 // wsSession manages one live browser tab's WebSocket connection, component instance, and @js bridge.
 type wsSession struct {
-	app            *App
-	ws             *wsConn
-	ctx            context.Context
-	cancel         context.CancelFunc
-	rtCtx          *goxrt.Context
-	comp           goxrt.Component
-	events         chan clientMessage
-	renderMu       sync.Mutex
-	lastHTML       string
-	lastCSS        string
-	lastTitle      string
-	lastPath       string
-	navMu          sync.Mutex
-	pendingURL     string
-	pendingReplace bool
-	evalSeq        atomic.Uint64
-	pendingMu      sync.Mutex
-	pending        map[string]chan jsEvalResult
+	app              *App
+	ws               *wsConn
+	ctx              context.Context
+	cancel           context.CancelFunc
+	rtCtx            *goxrt.Context
+	comp             goxrt.Component
+	events           chan clientMessage
+	bindNotify       chan struct{}
+	renderMu         sync.Mutex
+	lastHTML         string
+	lastCSS          string
+	lastTitle        string
+	lastPath         string
+	navMu            sync.Mutex
+	pendingURL       string
+	pendingReplace   bool
+	lastAckSeq       atomic.Uint64
+	bindMu           sync.Mutex
+	pendingBinds     map[string]string
+	pendingBindSeq   uint64
+	workerAppliedSeq uint64
+	evalSeq          atomic.Uint64
+	pendingMu        sync.Mutex
+	pending          map[string]chan jsEvalResult
 }
 
 const (
@@ -462,13 +470,14 @@ func (a *App) handleWS(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithCancel(r.Context())
 	sess := &wsSession{
-		app:     a,
-		ws:      ws,
-		ctx:     ctx,
-		cancel:  cancel,
-		rtCtx:   goxrt.NewContext(),
-		events:  make(chan clientMessage, wsEventQueueSize),
-		pending: make(map[string]chan jsEvalResult),
+		app:        a,
+		ws:         ws,
+		ctx:        ctx,
+		cancel:     cancel,
+		rtCtx:      goxrt.NewContext(),
+		events:     make(chan clientMessage, wsEventQueueSize),
+		bindNotify: make(chan struct{}, 1),
+		pending:    make(map[string]chan jsEvalResult),
 	}
 	sess.rtCtx.ReqCtx = ctx
 	sess.rtCtx.Bridge = sess
@@ -505,6 +514,8 @@ func (a *App) handleWS(w http.ResponseWriter, r *http.Request) {
 				return
 			case ev := <-sess.events:
 				sess.handleEvent(ev)
+			case <-sess.bindNotify:
+				sess.flushPendingBinds()
 			}
 		}
 	}()
@@ -548,6 +559,14 @@ func (a *App) handleWS(w http.ResponseWriter, r *http.Request) {
 		}
 
 		switch msg.Type {
+		case "bind":
+			select {
+			case sess.events <- msg:
+			default:
+				// Coalesce latest bind updates when queue is full so live typing never stalls or drops final state
+				sess.coalesceBind(msg)
+			}
+
 		case "event", "recover", "navigate":
 			select {
 			case sess.events <- msg:
@@ -561,10 +580,85 @@ func (a *App) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *wsSession) recordAck(seq uint64) {
+	if seq == 0 {
+		return
+	}
+	for {
+		cur := s.lastAckSeq.Load()
+		if seq <= cur {
+			return
+		}
+		if s.lastAckSeq.CompareAndSwap(cur, seq) {
+			return
+		}
+	}
+}
+
+func (s *wsSession) coalesceBind(msg clientMessage) {
+	s.bindMu.Lock()
+	if s.pendingBinds == nil {
+		s.pendingBinds = make(map[string]string, len(msg.Binds))
+	}
+	for k, v := range msg.Binds {
+		s.pendingBinds[k] = v
+	}
+	if msg.Seq > s.pendingBindSeq {
+		s.pendingBindSeq = msg.Seq
+	}
+	s.bindMu.Unlock()
+
+	select {
+	case s.bindNotify <- struct{}{}:
+	default:
+	}
+}
+
+func (s *wsSession) flushPendingBinds() {
+	s.bindMu.Lock()
+	binds := s.pendingBinds
+	seq := s.pendingBindSeq
+	s.pendingBinds = nil
+	s.pendingBindSeq = 0
+	s.bindMu.Unlock()
+
+	if len(binds) == 0 && seq == 0 {
+		return
+	}
+	s.renderMu.Lock()
+	for k, v := range binds {
+		s.rtCtx.SetBind(k, v)
+	}
+	s.renderMu.Unlock()
+
+	if seq > s.workerAppliedSeq {
+		s.workerAppliedSeq = seq
+	}
+	s.recordAck(seq)
+	s.pushPatch()
+}
+
 func (s *wsSession) handleEvent(msg clientMessage) {
 	if msg.Type == "navigate" {
 		p, q := splitWSPath(msg.Path)
 		s.rtCtx.SetLocation(p, q)
+		s.recordAck(msg.Seq)
+		s.pushPatch()
+		return
+	}
+	if msg.Type == "bind" {
+		if msg.Seq > 0 && msg.Seq <= s.workerAppliedSeq {
+			return
+		}
+		s.renderMu.Lock()
+		for k, v := range msg.Binds {
+			s.rtCtx.SetBind(k, v)
+		}
+		s.renderMu.Unlock()
+		if msg.Seq > s.workerAppliedSeq {
+			s.workerAppliedSeq = msg.Seq
+		}
+		s.recordAck(msg.Seq)
 		s.pushPatch()
 		return
 	}
@@ -575,11 +669,20 @@ func (s *wsSession) handleEvent(msg clientMessage) {
 	}
 	s.renderMu.Unlock()
 
+	if msg.Seq > s.workerAppliedSeq {
+		s.workerAppliedSeq = msg.Seq
+	}
+	s.recordAck(msg.Seq)
+
 	if msg.Type == "recover" {
 		s.pushPatch()
 		return
 	}
-	s.rtCtx.Dispatch(msg.ID, nil)
+	var args []any
+	if msg.Value != nil {
+		args = []any{msg.Value}
+	}
+	s.rtCtx.Dispatch(msg.ID, args)
 }
 
 func (s *wsSession) setPendingNavigate(target string, replace bool) {
@@ -655,6 +758,7 @@ func (s *wsSession) pushPatch() {
 
 	msg := serverMessage{
 		Type: "patch",
+		Ack:  s.lastAckSeq.Load(),
 		HTML: nextHTML,
 		Nav:  isNav,
 	}
