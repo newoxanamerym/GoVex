@@ -176,6 +176,22 @@ func TestCLIInit(t *testing.T) {
 		t.Fatalf("govex check %s failed: exit=%d stderr=%q", miniDir, code, errOut)
 	}
 
+	// --template flow, and -t flow
+	flowDir := filepath.Join(base, "flow-app")
+	code, out, errOut = invokeCLI(t, "init", flowDir, "--template", "flow")
+	if code != 0 || errOut != "" || !strings.Contains(out, "core/store/tasks.go") {
+		t.Fatalf("govex init --template flow failed: exit=%d out=%q err=%q", code, out, errOut)
+	}
+	code, out, errOut = invokeCLI(t, "check", flowDir)
+	if code != 0 || errOut != "" || strings.Contains(out, "⚠") {
+		t.Fatalf("govex check %s on flow template failed: exit=%d out=%q err=%q", flowDir, code, out, errOut)
+	}
+	flowShort := filepath.Join(base, "flow-short")
+	code, _, errOut = invokeCLI(t, "init", flowShort, "-t", "flow")
+	if code != 0 || errOut != "" {
+		t.Fatalf("govex init -t flow failed: exit=%d stderr=%q", code, errOut)
+	}
+
 	// Argument validation errors
 	for _, badArgs := range [][]string{
 		{"init", "--bogus"},

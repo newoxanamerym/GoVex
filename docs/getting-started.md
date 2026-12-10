@@ -58,6 +58,7 @@ Available flags:
 - `govex init [dir]` defaults to the current directory (`.`) when omitted.
 - `--template app` (default) scaffolds a full-stack routed app with `_app.gox`, `public/favicon.svg`, `core/layouts/Main.gox`, and `core/pages/`.
 - `--template minimal` scaffolds a single-component starter with `core/App.gox` and external CSS (`core/styles/app.css`).
+- `--template flow` (or `-t flow`) scaffolds a multi-page starter with a `pkg/flow` store in `core/store/tasks.go` (`flow`, `derived flow`, and Actions), a layout in `core/layouts/Main.gox`, routed pages in `core/pages/`, and `core/theme/styles.go`.
 - `--force` (`-f`) overwrites existing starter files (by default `govex init` refuses to overwrite `_mod.gox`, `_app.gox`, `core/App.gox`, etc.).
 
 ---
@@ -102,7 +103,7 @@ The entrypoint file must be named `App.gox` and must declare `export component A
 
 | Command | Description |
 | --- | --- |
-| `govex init [dir] [--template app\|minimal] [--force]` | Scaffolds a new GoVex starter project (`app` with `_app.gox` routing by default, or `minimal` single-component layout) and refuses to overwrite existing files unless `--force` is passed. |
+| `govex init [dir] [--template app\|minimal\|flow] [--force]` | Scaffolds a new GoVex starter project (`app` with `_app.gox` routing by default, `minimal` single-component layout, or `flow` multi-page app with a `pkg/flow` store) and refuses to overwrite existing files unless `--force` is passed. |
 | `govex check [dir]` | Checks the project's Vex sources, aliases and entrypoint without writing generated files or running the Go toolchain. Defaults to the current directory. Warnings are reported; errors give a non-zero exit status. |
 | `govex dev [dir] [--port \| -p 3000]` | Starts the hot-reload dev proxy and watches `.gox`, `.go`, `.css`, and `_mod.gox` files. |
 | `govex build [dir] [-o \| --out <binary>]` | Compiles all `.gox` files via Vex and produces a stripped native production binary. |

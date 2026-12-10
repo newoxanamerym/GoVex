@@ -199,3 +199,86 @@ func TestInitProjectOverwriteProtectionAndErrors(t *testing.T) {
 		t.Fatalf("expected not-a-directory error, got: %v", err)
 	}
 }
+
+func TestInitProjectFlowTemplate(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "flow-app")
+	res, err := InitProject(InitOptions{Dir: dir, Template: "flow"})
+	if err != nil {
+		t.Fatalf("InitProject(flow) failed: %v", err)
+	}
+	if res.Template != "flow" || res.Module != "flow-app" {
+		t.Fatalf("unexpected InitResult metadata: %+v", res)
+	}
+
+	expectedFiles := []string{
+		".gitignore",
+		"go.mod",
+		"_mod.gox",
+		"_app.gox",
+		"public/favicon.svg",
+		"core/store/tasks.go",
+		"core/theme/styles.go",
+		"core/layouts/Main.gox",
+		"core/pages/Home.gox",
+		"core/pages/About.gox",
+		"core/pages/NotFound.gox",
+	}
+	if len(res.Files) != len(expectedFiles) {
+		t.Fatalf("expected %d files, got %d: %v", len(expectedFiles), len(res.Files), res.Files)
+	}
+	for _, rel := range expectedFiles {
+		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(rel))); err != nil {
+			t.Fatalf("expected file %s: %v", rel, err)
+		}
+	}
+
+	homeBytes, err := os.ReadFile(filepath.Join(dir, "core", "pages", "Home.gox"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(homeBytes), "{{MOD}}") || !strings.Contains(string(homeBytes), `"flow-app/core/store"`) {
+		t.Fatalf("expected module placeholder substituted in Home.gox:\n%s", string(homeBytes))
+	}
+
+	b, err := NewBuilder(dir)
+	if err != nil {
+		t.Fatalf("NewBuilder failed: %v", err)
+	}
+	// Check prints lint warnings to stdout; capture them so the test can
+	// assert the starter is warning-free, not just error-free.
+	outFile, err := os.Create(filepath.Join(t.TempDir(), "check-out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStdout := os.Stdout
+	os.Stdout = outFile
+	checked, checkErr := b.Check()
+	os.Stdout = oldStdout
+	outFile.Close()
+	if checkErr != nil {
+		t.Fatalf("b.Check() on flow template failed: %v", checkErr)
+	}
+	checkOut, err := os.ReadFile(outFile.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(checkOut), "⚠") {
+		t.Fatalf("expected zero warnings from b.Check() on flow template, got:\n%s", string(checkOut))
+	}
+	if checked != 5 {
+		t.Fatalf("expected 5 checked .gox files, got %d", checked)
+	}
+
+	b.ForceEmbeddedSDK = true
+	outBin := filepath.Join(dir, "dist", "flow-app")
+	stats, err := b.Build(outBin, false)
+	if err != nil {
+		t.Fatalf("b.Build(ForceEmbeddedSDK=true) on flow template failed: %v", err)
+	}
+	if stats.GoxCompiled != 5 {
+		t.Fatalf("expected 5 compiled .gox files, got %d", stats.GoxCompiled)
+	}
+	if _, err := os.Stat(outBin); err != nil {
+		t.Fatalf("expected output binary at %s: %v", outBin, err)
+	}
+}

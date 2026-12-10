@@ -58,8 +58,10 @@ func InitProject(opts InitOptions) (*InitResult, error) {
 		files = buildAppTemplate(modName, appTitle)
 	case "minimal":
 		files = buildMinimalTemplate(modName, appTitle)
+	case "flow":
+		files = buildFlowTemplate(modName, appTitle)
 	default:
-		return nil, fmt.Errorf("unknown template %q (valid: \"app\", \"minimal\")", opts.Template)
+		return nil, fmt.Errorf("unknown template %q (valid: \"app\", \"minimal\", \"flow\")", opts.Template)
 	}
 
 	if !opts.Force {
