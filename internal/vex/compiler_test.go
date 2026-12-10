@@ -1078,3 +1078,73 @@ export component App(desc string, kind string, url string, id string) {
 		assertWarnings(t, src, nil)
 	})
 }
+
+func TestLiveBindAndInputChangeCodegen(t *testing.T) {
+	opts := DefaultOptions()
+	opts.SourceFile = "App.gox"
+
+	src := `mod app
+
+export component App() {
+	state search = ""
+	state custom = ""
+	state query = ""
+	state onlyOpen = false
+
+	onCategory := func() {
+		query = "cat"
+	}
+
+	return (
+		<div>
+			<input bind:live={search} />
+			<input bind:live:300={custom} />
+			<input type="checkbox" bind:live={onlyOpen} />
+			<input onInput={(v) => query = v} onChange={onCategory} />
+			<input onInput={@js(console.log(1))} />
+		</div>
+	)
+}
+`
+	outBytes, err := CompileSource(src, opts)
+	if err != nil {
+		t.Fatalf("CompileSource failed: %v", err)
+	}
+	code := string(outBytes)
+
+	if _, parseErr := parser.ParseFile(token.NewFileSet(), "", code, 0); parseErr != nil {
+		t.Fatalf("compiled Go output failed go/parser.ParseFile: %v\n%s", parseErr, code)
+	}
+
+	for _, want := range []string{
+		`goxrt.WriteAttr(w, "data-gox-bind", "search")`,
+		`goxrt.WriteAttr(w, "data-gox-live", "150")`,
+		`goxrt.WriteAttr(w, "data-gox-bind", "custom")`,
+		`goxrt.WriteAttr(w, "data-gox-live", "300")`,
+		`func(v string) { onlyOpen = (v == "true") }`,
+		`if onlyOpen {`,
+		`" checked"`,
+		`if __v, ok := __args[0].(string); ok {`,
+		`v = __v`,
+		`query = v`,
+		`onCategory()`,
+		`"data-gox-on-input"`,
+		`"data-gox-on-change"`,
+		`"data-gox-js-input"`,
+	} {
+		if !strings.Contains(code, want) {
+			t.Fatalf("expected %q in compiled code:\n%s", want, code)
+		}
+	}
+
+	badSrc := `mod app
+
+export component App() {
+	state search = ""
+	return <input bind:live:abc={search} />
+}
+`
+	if _, err := CompileSource(badSrc, opts); err == nil || !strings.Contains(err.Error(), "debounce") {
+		t.Fatalf("expected invalid debounce compile error, got: %v", err)
+	}
+}
