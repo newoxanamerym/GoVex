@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/newoxanamerym/GoVex/internal/diag"
 )
 
 func TestValidateDocumentDiagnostics(t *testing.T) {
@@ -964,5 +966,66 @@ export component Main() {
 	defLink, _ := srv.goxRouterDefinition(uri, src, 8, 12).(map[string]any)
 	if defLink == nil || !strings.HasSuffix(fmt.Sprint(defLink["uri"]), "/pkg/router/components.go") {
 		t.Fatalf("expected definition of <router.Link> in pkg/router/components.go, got: %#v", defLink)
+	}
+}
+
+func TestAccessibilityDiagnosticsW034ToW036(t *testing.T) {
+	appPath := filepath.Join(t.TempDir(), "App.gox")
+
+	badSrc := `mod app
+
+import "govex/router"
+
+export component App() {
+	return (
+		<div>
+			<img src="/logo.png" />
+			<button onClick={() => {}}>Save</button>
+			<a onClick={() => {}}>Open</a>
+			<router.Link href="/about">About</router.Link>
+		</div>
+	)
+}
+`
+	diags := ValidateDocument(appPath, badSrc)
+	want := []struct {
+		code string
+		line int
+	}{
+		{"W034", 8},
+		{"W035", 9},
+		{"W036", 10},
+		{"W036", 11},
+	}
+	if len(diags) != len(want) {
+		t.Fatalf("expected %d a11y diagnostics, got %d: %+v", len(want), len(diags), diags)
+	}
+	for i, d := range diags {
+		if d.Severity != diag.Warning {
+			t.Errorf("diag[%d] severity = %v, want Warning", i, d.Severity)
+		}
+		if d.Code != want[i].code || d.Line != want[i].line {
+			t.Errorf("diag[%d] = (%s, line %d), want (%s, line %d)", i, d.Code, d.Line, want[i].code, want[i].line)
+		}
+	}
+
+	validSrc := `mod app
+
+import "govex/router"
+
+export component App() {
+	return (
+		<div>
+			<img src="/logo.png" alt="Logo" />
+			<img src="/deco.png" alt="" />
+			<button type="button" onClick={() => {}}>Save</button>
+			<a href="/docs">Docs</a>
+			<router.Link to="/about">About</router.Link>
+		</div>
+	)
+}
+`
+	if cleanDiags := ValidateDocument(appPath, validSrc); len(cleanDiags) != 0 {
+		t.Fatalf("expected 0 diagnostics for valid accessible markup, got: %+v", cleanDiags)
 	}
 }
