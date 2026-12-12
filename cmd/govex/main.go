@@ -64,6 +64,11 @@ func run(args []string) int {
 			cli.PrintBuildError("Check Error", err)
 			return 1
 		}
+	case "doctor":
+		if err := runDoctor(args[1:]); err != nil {
+			cli.PrintBuildError("Doctor Error", err)
+			return 1
+		}
 	case "build":
 		dir := "."
 		outBin := ""
@@ -146,6 +151,7 @@ Usage:
   govex init [dir] [--template app|minimal|flow] [--force] Scaffold a new GoVex starter project
   govex dev [dir] [--port 3000]                    Start dev server with live reload & zero-downtime proxy
   govex check [dir]                                Check project sources without building a binary
+  govex doctor [dir]                               Diagnose local environment and project setup
   govex build [dir] [-o <binary>]                  Compile .gox files with Vex and build a single native binary
   govex lsp                                        Start the GoVex Language Server (LSP over stdio)
   govex parse <file.gox> [--json]                  Parse a .gox file and inspect its AST & resolved imports
@@ -234,6 +240,21 @@ func runCheck(args []string) error {
 		fmt.Printf("Checked %d .gox file(s)\n", checked)
 	}
 	return err
+}
+
+func runDoctor(args []string) error {
+	dir := "."
+	if len(args) > 1 || (len(args) == 1 && strings.HasPrefix(args[0], "-")) {
+		return fmt.Errorf("usage: govex doctor [dir]")
+	}
+	if len(args) == 1 {
+		dir = args[0]
+	}
+	code := cli.Doctor(dir)
+	if code != 0 {
+		return fmt.Errorf("doctor checks failed with exit code %d", code)
+	}
+	return nil
 }
 
 func runBuild(dir, outBin string) error {
