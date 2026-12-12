@@ -9,6 +9,12 @@ import (
 
 export component Home(nav *router.Nav) {
     nav.SetTitle("")
+    nav.SetMeta("description", "Experimental Go-first full-stack web UI framework. Single-file .gox components, typed responsive styles, radix-tree routing, and WebSockets with zero Node.js.")
+    nav.SetProperty("og:title", "GoVex - Go-First Full-Stack Web UI Framework")
+    nav.SetProperty("og:description", "Compile single-file .gox components into a standalone Go binary with zero external runtime dependencies.")
+    nav.SetProperty("og:image", "https://govex-website.onrender.com/logo-dark.png")
+    nav.SetProperty("og:type", "website")
+    nav.SetCanonical("https://govex-website.onrender.com/")
 
     liveSnippet := "state count = 3\n" +
         "state step = 1\n" +

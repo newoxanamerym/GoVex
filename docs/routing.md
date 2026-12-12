@@ -176,7 +176,28 @@ Available `*router.Nav` methods:
 - `Query(key string) string` / `QueryValues() url.Values`: Current URL query parameters.
 - `IsActive(target string) bool`: Matches `"/"` strictly and other targets by exact path or subpath (`target + "/..."`).
 - `SetTitle(title string)`: Updates `<title>` for both SSR and SPA updates (wrapped by `titleTemplate` if configured).
+- `SetMeta(name, content string)`: Sets or replaces a `<meta name="...">` tag (for example `description`).
+- `SetProperty(property, content string)`: Sets or replaces a `<meta property="...">` tag such as `og:title`, `og:description`, or `og:image`.
+- `SetCanonical(href string)`: Sets or replaces the route's `<link rel="canonical">`.
+- `SetHeadHTML(html string)` / `SetHead(html string)`: Appends raw `<head>` markup. Matching tags replace the shared tag from `_app.gox` with the same meta `name`/`property` or link `rel`.
 - `Context() *runtime.Context`: Returns the underlying runtime `Context`.
+
+### Per-route head metadata
+
+Each routed page can override the shared `head (...)` tags from `_app.gox` for its own URL. The same tags are rendered into the initial SSR document and sent over the WebSocket during `<router.Link>` navigation, so social previews and canonical URLs stay accurate without a full reload:
+
+```go
+export component Docs(nav *router.Nav, slug string) {
+    nav.SetTitle("Docs: " + slug)
+    nav.SetMeta("description", "GoVex documentation guide: "+slug)
+    nav.SetProperty("og:title", "GoVex Docs: "+slug)
+    nav.SetProperty("og:image", "https://example.com/logo-dark.png")
+    nav.SetCanonical("https://example.com/docs/" + slug)
+    return <h1>Docs: {slug}</h1>
+}
+```
+
+A tag from `_app.gox` is replaced when its identity matches a page tag: meta `property`, meta `name`, meta `http-equiv`, or link `rel`. Unmatched shared tags (favicons, theme color, and so on) are preserved. Tags recorded through `nav` are scoped to the current render, so a route that does not set metadata falls back to the shared `_app.gox` head.
 
 ---
 

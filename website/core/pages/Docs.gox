@@ -28,6 +28,22 @@ export component Docs(nav *router.Nav, slug string) {
         {Slug: "architecture", Title: "Architecture", Summary: "Compiler pipeline, embedded SDK, WebSocket runtime, and LSP design."},
     }
 
+    guideTitle := activeSlug
+    guideSummary := "GoVex documentation guide: " + activeSlug
+    for _, g := range guides {
+        if g.Slug == activeSlug {
+            guideTitle = g.Title
+            guideSummary = g.Summary
+            break
+        }
+    }
+    nav.SetMeta("description", guideSummary)
+    nav.SetProperty("og:title", guideTitle + " | GoVex Docs")
+    nav.SetProperty("og:description", guideSummary)
+    nav.SetProperty("og:image", "https://govex-website.onrender.com/logo-dark.png")
+    nav.SetProperty("og:type", "article")
+    nav.SetCanonical("https://govex-website.onrender.com/docs/" + activeSlug)
+
     return (
         <section style={theme.Card}>
             <span style={theme.SectionEyebrow}>Documentation</span>

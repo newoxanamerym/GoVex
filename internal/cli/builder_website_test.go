@@ -53,16 +53,49 @@ func TestRoutes(t *testing.T) {
 	cfg := rootpkg.AppConfig()
 	app := server.NewWithRouter(cfg.Title, rootpkg.BuildRouter())
 	app.TitleTemplate = cfg.TitleTemplate
+	app.HeadHTML = cfg.HeadHTML
 
 	for _, tc := range []struct {
-		path   string
-		status int
-		body   []string
+		path     string
+		status   int
+		body     []string
+		head     []string
+		notHead  []string
 	}{
-		{"/", http.StatusOK, []string{"Read the Docs"}},
-		{"/docs/getting-started", http.StatusOK, []string{"<title>Docs: getting-started | GoVex</title>", "Getting Started"}},
-		{"/examples", http.StatusOK, []string{"<title>Examples | GoVex</title>", "Routing Tour"}},
-		{"/does-not-exist", http.StatusNotFound, []string{"Page Not Found", "/does-not-exist"}},
+		{
+			"/",
+			http.StatusOK,
+			[]string{"Read the Docs"},
+			[]string{
+				"<meta property=\"og:title\" content=\"GoVex - Go-First Full-Stack Web UI Framework\" />",
+				"<link rel=\"canonical\" href=\"https://govex-website.onrender.com/\" />",
+				"<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\" />",
+			},
+			nil,
+		},
+		{
+			"/docs/getting-started",
+			http.StatusOK,
+			[]string{"<title>Docs: getting-started | GoVex</title>", "Getting Started"},
+			[]string{
+				"<meta property=\"og:title\" content=\"Getting Started | GoVex Docs\" />",
+				"<link rel=\"canonical\" href=\"https://govex-website.onrender.com/docs/getting-started\" />",
+				"<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\" />",
+			},
+			[]string{"content=\"GoVex - Go-First Full-Stack Web UI Framework\""},
+		},
+		{
+			"/examples",
+			http.StatusOK,
+			[]string{"<title>Examples | GoVex</title>", "Routing Tour"},
+			[]string{
+				"<meta property=\"og:title\" content=\"GoVex Examples &amp; Routing Tour\" />",
+				"<link rel=\"canonical\" href=\"https://govex-website.onrender.com/examples\" />",
+				"<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\" />",
+			},
+			[]string{"content=\"GoVex - Go-First Full-Stack Web UI Framework\""},
+		},
+		{"/does-not-exist", http.StatusNotFound, []string{"Page Not Found", "/does-not-exist"}, []string{"Page Not Found | GoVex"}, nil},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			w := httptest.NewRecorder()
@@ -74,6 +107,16 @@ func TestRoutes(t *testing.T) {
 			for _, want := range tc.body {
 				if !strings.Contains(body, want) {
 					t.Errorf("response missing %q", want)
+				}
+			}
+			for _, want := range tc.head {
+				if !strings.Contains(body, want) {
+					t.Errorf("response missing head %q", want)
+				}
+			}
+			for _, unwanted := range tc.notHead {
+				if strings.Contains(body, unwanted) {
+					t.Errorf("response still contains shared head %q", unwanted)
 				}
 			}
 			if tc.status == http.StatusNotFound {

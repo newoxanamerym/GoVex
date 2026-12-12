@@ -234,6 +234,52 @@ func (a *App) docLang() string {
 	return a.Lang
 }
 
+const goxHeadMarker = "<!--gox-head-->"
+
+// mergeHeadHTML appends page-level metadata to the shared app head, replacing
+// any base tag with the same identity (meta name/property, link rel, title).
+func mergeHeadHTML(base string, pageTags []goxrt.HeadTag) string {
+	baseTags := goxrt.ParseHeadTags(base)
+	overridden := make(map[string]bool, len(pageTags))
+	for _, tag := range pageTags {
+		if tag.Key != "" {
+			overridden[tag.Key] = true
+		}
+	}
+	parts := make([]string, 0, len(baseTags)+len(pageTags))
+	for _, tag := range baseTags {
+		if tag.Key != "" && overridden[tag.Key] {
+			continue
+		}
+		parts = append(parts, tag.HTML)
+	}
+	for _, tag := range pageTags {
+		if strings.TrimSpace(tag.HTML) != "" {
+			parts = append(parts, tag.HTML)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// renderManagedHead emits head tags with markers so client.js can replace only
+// the managed metadata on SPA navigation without disturbing scripts or styles.
+func renderManagedHead(headHTML string) string {
+	tags := goxrt.ParseHeadTags(headHTML)
+	if len(tags) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, tag := range tags {
+		if strings.TrimSpace(tag.HTML) == "" {
+			continue
+		}
+		b.WriteString(goxHeadMarker)
+		b.WriteString(tag.HTML)
+		b.WriteByte('\n')
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.applySecurityHeaders(w)
 	h := a.handler
@@ -458,9 +504,10 @@ func (a *App) handleIndex(w http.ResponseWriter, r *http.Request) {
 	// SSR markup lets CSS such as an offline banner key off it before any JS runs.
 	rootAttr += ` data-gox-state="connecting"`
 
+	pageHead := mergeHeadHTML(a.HeadHTML, ctx.CurrentHeadTags())
 	extraHead := ""
-	if strings.TrimSpace(a.HeadHTML) != "" {
-		extraHead = "\n  " + strings.TrimSpace(a.HeadHTML)
+	if strings.TrimSpace(pageHead) != "" {
+		extraHead = "\n  " + renderManagedHead(pageHead)
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -514,6 +561,7 @@ type serverMessage struct {
 	HTML    string         `json:"html,omitempty"`
 	CSS     *string        `json:"css,omitempty"`
 	Title   string         `json:"title,omitempty"`
+	Head    *string        `json:"head,omitempty"`
 	URL     string         `json:"url,omitempty"`
 	Replace bool           `json:"replace,omitempty"`
 	Nav     bool           `json:"nav,omitempty"`
@@ -540,6 +588,7 @@ type wsSession struct {
 	lastHTML         string
 	lastCSS          string
 	lastTitle        string
+	lastHead         string
 	lastPath         string
 	navMu            sync.Mutex
 	pendingURL       string
@@ -867,12 +916,13 @@ func (s *wsSession) pushPatch() {
 	nextHTML := buf.String()
 	nextCSS := s.rtCtx.CollectedCSS()
 	nextTitle := s.app.formatTitle(s.rtCtx.CurrentTitle())
+	nextHead := mergeHeadHTML(s.app.HeadHTML, s.rtCtx.CurrentHeadTags())
 	navURL, navReplace := s.popPendingNavigate()
 	curPath := s.rtCtx.CurrentPath()
 	isNav := s.lastPath != "" && (curPath != s.lastPath || navURL != "")
 	s.lastPath = curPath
 
-	if nextHTML == s.lastHTML && nextCSS == s.lastCSS && nextTitle == s.lastTitle && navURL == "" {
+	if nextHTML == s.lastHTML && nextCSS == s.lastCSS && nextTitle == s.lastTitle && nextHead == s.lastHead && navURL == "" {
 		return
 	}
 	s.lastHTML = nextHTML
@@ -892,6 +942,10 @@ func (s *wsSession) pushPatch() {
 		if nextTitle != "" {
 			msg.Title = nextTitle
 		}
+	}
+	if nextHead != s.lastHead {
+		s.lastHead = nextHead
+		msg.Head = &nextHead
 	}
 	if navURL != "" {
 		msg.URL = navURL

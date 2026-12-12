@@ -60,6 +60,9 @@ func (h *RouterHarness) Path() string { return h.ctx.CurrentPath() }
 // Title returns the page title set during the last render.
 func (h *RouterHarness) Title() string { return h.ctx.CurrentTitle() }
 
+// HeadHTML returns the page-level <head> tags recorded during the last render.
+func (h *RouterHarness) HeadHTML() string { return h.ctx.CurrentHeadHTML() }
+
 // Context returns the session context, for example to set ReqCtx before a
 // navigation that runs request-aware guards.
 func (h *RouterHarness) Context() *goxrt.Context { return h.ctx }
