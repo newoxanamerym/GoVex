@@ -703,6 +703,103 @@ func TestRouterSmoothPageTransitions(t *testing.T) {
 	}
 }
 
+// TestSPANavigationAccessibility covers issue #94: SPA route changes must
+// announce the new title through a visually hidden aria-live region and move
+// focus to the new page content, while ordinary state patches must not.
+func TestSPANavigationAccessibility(t *testing.T) {
+	tree := goxrouter.NewTree()
+	_ = tree.Add("/", func(ctx *goxrt.Context, nav *goxrouter.Nav, _ goxrouter.Params) (goxrt.Component, bool) {
+		nav.SetTitle("Home")
+		return &counterTestComp{ctx: ctx, count: 1, label: "Home"}, true
+	})
+	_ = tree.Add("/about", func(_ *goxrt.Context, nav *goxrouter.Nav, _ goxrouter.Params) (goxrt.Component, bool) {
+		nav.SetTitle("About")
+		return &staticTextComp{html: "<main><h1>About</h1><p>about</p></main>"}, true
+	})
+
+	app := NewWithRouter("A11y", tree)
+	app.TitleTemplate = "%s | A11y"
+
+	// 1. SSR shell ships the visually hidden polite live region outside
+	// #gox-root (so morphing the root can never remove it), before client.js.
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	body := rec.Body.String()
+	region := `<div id="gox-route-live-region" class="gox-visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>`
+	if !strings.Contains(body, region) {
+		t.Fatalf("expected SSR live region %q, got:\n%s", region, body)
+	}
+	if !strings.Contains(body, ".gox-visually-hidden{") {
+		t.Fatalf("expected .gox-visually-hidden CSS in SSR shell, got:\n%s", body)
+	}
+	if idxRegion, idxScript := strings.Index(body, `id="gox-route-live-region"`), strings.Index(body, `<script src="/_gox/client.js">`); idxRegion == -1 || idxScript == -1 || idxRegion > idxScript {
+		t.Fatalf("live region must appear before client.js script tag (region=%d script=%d)", idxRegion, idxScript)
+	}
+	if !strings.Contains(body, "</div>\n  "+region) {
+		t.Fatalf("live region must be a sibling after #gox-root, got:\n%s", body)
+	}
+
+	// 2. client.js manages the region, announces titles, moves focus on nav
+	// patches only, and honors the noFocus / focus-target opt-outs.
+	recJS := httptest.NewRecorder()
+	app.ServeHTTP(recJS, httptest.NewRequest(http.MethodGet, "/_gox/client.js", nil))
+	js := recJS.Body.String()
+	for _, marker := range []string{
+		`document.getElementById("gox-route-live-region")`,
+		`region.className = "gox-visually-hidden"`,
+		`region.setAttribute("aria-live", "polite")`,
+		`region.setAttribute("aria-atomic", "true")`,
+		`(document.body || root).appendChild(region)`,
+		`region.textContent = "";`,
+		`region.textContent = text;`,
+		"if (msg.nav) {",
+		`handleRouteNavigation(msg.title);`,
+		`announceRoute(text);`,
+		`root.querySelector("[data-gox-focus-target]")`,
+		`(target.getAttribute("data-gox-focus-target") || "").trim().toLowerCase() === "none"`,
+		`root.querySelector("main") || root.querySelector("h1") || root`,
+		`if (!target.hasAttribute("tabindex") && !isNaturallyFocusable(target)) {`,
+		`target.setAttribute("tabindex", "-1");`,
+		"target.focus();",
+		`suppressNextRouteFocus = link.hasAttribute("data-gox-no-focus") && cur !== href;`,
+		"if (suppressNextRouteFocus) {",
+	} {
+		if !strings.Contains(js, marker) {
+			t.Fatalf("expected %q in /_gox/client.js", marker)
+		}
+	}
+	// Focus targets must stay out of the tab order (tabindex="-1" only), so
+	// skip-to-content links keep working as authored.
+	if strings.Contains(js, `setAttribute("tabindex", "0")`) {
+		t.Fatalf("route focus target must not enter the tab order with tabindex=\"0\"")
+	}
+
+	// 3. Server contract client.js gates on: nav=true (with the new title)
+	// for route changes only, nav=false for in-page state updates.
+	ts := httptest.NewServer(app)
+	defer ts.Close()
+	conn, br := dialTestWS(t, ts.URL)
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+
+	initMsg := readTestWSMessage(t, br)
+	if initMsg.Nav {
+		t.Fatalf("expected initial patch nav=false, got true")
+	}
+
+	sendTestWSMessage(t, conn, clientMessage{Type: "event", ID: "inc", Binds: map[string]string{"label": "SameRoute"}})
+	stateMsg := readTestWSMessage(t, br)
+	if !strings.Contains(stateMsg.HTML, "SameRoute:2") || stateMsg.Nav {
+		t.Fatalf("expected in-page update nav=false (no focus move/announce), got %+v", stateMsg)
+	}
+
+	sendTestWSMessage(t, conn, clientMessage{Type: "navigate", Path: "/about"})
+	navMsg := readTestWSMessage(t, br)
+	if !strings.Contains(navMsg.HTML, "<h1>About</h1>") || !navMsg.Nav || navMsg.Title != "About | A11y" {
+		t.Fatalf("expected route transition nav=true with new title, got %+v", navMsg)
+	}
+}
+
 type routerLayoutTestComp struct {
 	ctx      *goxrt.Context
 	mountNum int
