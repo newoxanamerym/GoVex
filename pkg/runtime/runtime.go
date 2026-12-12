@@ -60,6 +60,7 @@ type Context struct {
 	PageTitle  string
 
 	mu          sync.Mutex
+	pageHead    []HeadTag
 	evtSeq      int
 	children    map[string]*childEntry
 	styleRules  map[string]string
@@ -96,6 +97,7 @@ func (c *Context) BeginRender() {
 	c.styleOrder = nil
 	c.evtSeq = 0
 	c.Status = 0
+	c.pageHead = nil
 	c.outletStack = nil
 }
 

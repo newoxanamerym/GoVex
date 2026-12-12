@@ -7,6 +7,10 @@ import (
 
 export component NotFound(nav *router.Nav) {
     nav.SetTitle("Page Not Found")
+    nav.SetMeta("description", "The requested GoVex page could not be found.")
+    nav.SetProperty("og:title", "Page Not Found | GoVex")
+    nav.SetProperty("og:description", "The requested GoVex page could not be found.")
+    nav.SetProperty("og:type", "website")
 
     return (
         <section style={theme.HeroSection}>

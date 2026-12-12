@@ -30,6 +30,27 @@
     window.dispatchEvent(new CustomEvent("gox:connection", { detail: { state } }));
   }
 
+  const headMarker = "gox-head";
+  function clearManagedHead() {
+    for (const node of Array.from(document.head.childNodes)) {
+      if (node.nodeType === Node.COMMENT_NODE && node.nodeValue === headMarker) {
+        const next = node.nextSibling;
+        node.remove();
+        if (next && next.nodeType === Node.ELEMENT_NODE) next.remove();
+      }
+    }
+  }
+  function applyHead(html) {
+    clearManagedHead();
+    if (!html) return;
+    const tpl = document.createElement("template");
+    tpl.innerHTML = html;
+    for (const el of Array.from(tpl.content.children)) {
+      document.head.appendChild(document.createComment(headMarker));
+      document.head.appendChild(el);
+    }
+  }
+
   function connect() {
     const isReconnect = hasConnectedOnce;
     setState(isReconnect ? "reconnecting" : "connecting");
@@ -67,6 +88,9 @@
         const applyPatch = () => {
           if (typeof msg.title === "string" && msg.title !== "" && document.title !== msg.title) {
             document.title = msg.title;
+          }
+          if (typeof msg.head === "string") {
+            applyHead(msg.head);
           }
           if (typeof msg.url === "string" && msg.url !== "") {
             const cur = location.pathname + location.search;

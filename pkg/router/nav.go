@@ -91,3 +91,39 @@ func (n *Nav) SetTitle(title string) {
 	}
 	n.ctx.SetTitle(title)
 }
+
+// SetMeta sets (or replaces) a <meta name="..."> tag for the current route.
+func (n *Nav) SetMeta(name, content string) {
+	if n == nil || n.ctx == nil {
+		return
+	}
+	n.ctx.SetMeta(name, content)
+}
+
+// SetProperty sets (or replaces) a <meta property="..."> tag such as "og:title".
+func (n *Nav) SetProperty(property, content string) {
+	if n == nil || n.ctx == nil {
+		return
+	}
+	n.ctx.SetProperty(property, content)
+}
+
+// SetCanonical sets (or replaces) the <link rel="canonical"> tag for the current route.
+func (n *Nav) SetCanonical(href string) {
+	if n == nil || n.ctx == nil {
+		return
+	}
+	n.ctx.SetCanonical(href)
+}
+
+// SetHeadHTML appends raw <head> elements for the current route. Matching tags
+// from `_app.gox` (same meta name/property or link rel) are replaced.
+func (n *Nav) SetHeadHTML(fragment string) {
+	if n == nil || n.ctx == nil {
+		return
+	}
+	n.ctx.SetHeadHTML(fragment)
+}
+
+// SetHead is an alias for SetHeadHTML.
+func (n *Nav) SetHead(fragment string) { n.SetHeadHTML(fragment) }

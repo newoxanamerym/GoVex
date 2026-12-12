@@ -1488,3 +1488,33 @@ export component App() {
 		t.Fatalf("expected W033 lint warning for mount-time flow read, got: %+v", warnings)
 	}
 }
+
+func TestCompilePerRouteHeadMethods(t *testing.T) {
+	src := `mod pages
+
+import "govex/router"
+
+export component Docs(nav *router.Nav) {
+	nav.SetTitle("Docs")
+	nav.SetMeta("description", "Docs description")
+	nav.SetProperty("og:title", "Docs OG")
+	nav.SetCanonical("https://example.com/docs")
+	nav.SetHeadHTML("<meta name=\"robots\" content=\"index\" />")
+	return <h1>Docs</h1>
+}
+`
+	code, err := CompileSource(src, DefaultOptions())
+	if err != nil {
+		t.Fatalf("compile per-route head component: %v", err)
+	}
+	for _, want := range []string{
+		`nav.SetMeta("description", "Docs description")`,
+		`nav.SetProperty("og:title", "Docs OG")`,
+		`nav.SetCanonical("https://example.com/docs")`,
+		`nav.SetHeadHTML("<meta name=\"robots\" content=\"index\" />")`,
+	} {
+		if !strings.Contains(string(code), want) {
+			t.Fatalf("expected %q in compiled code:\n%s", want, code)
+		}
+	}
+}

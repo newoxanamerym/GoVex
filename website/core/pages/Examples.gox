@@ -9,6 +9,12 @@ import (
 
 export component Examples(nav *router.Nav) {
     nav.SetTitle("Examples")
+    nav.SetMeta("description", "Runnable GoVex examples: minimal starters, multi-page routing, nested layouts, Go guards, and modular pkg/flow stores.")
+    nav.SetProperty("og:title", "GoVex Examples & Routing Tour")
+    nav.SetProperty("og:description", "Explore runnable GoVex apps and a live WebSocket playground with multi-page routing, persistent layouts, and Go guards.")
+    nav.SetProperty("og:image", "https://govex-website.onrender.com/logo-dark.png")
+    nav.SetProperty("og:type", "website")
+    nav.SetCanonical("https://govex-website.onrender.com/examples")
 
     return (
         <div>

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 
 	goxrt "github.com/newoxanamerym/GoVex/pkg/runtime"
@@ -40,6 +41,8 @@ func newHarnessTestTree(layoutMounts *int) *Tree {
 	tree := NewTree()
 	_ = tree.Add("/", func(ctx *goxrt.Context, nav *Nav, _ Params) (goxrt.Component, bool) {
 		nav.SetTitle("Home")
+		nav.SetProperty("og:title", "Home OG")
+		nav.SetCanonical("https://example.com/")
 		ctx.RegisterHandler("go-about", func(_ []any) { nav.Go("/about?tab=team") })
 		return &testViewComp{fn: func(w io.Writer) error {
 			_, err := io.WriteString(w, `<p>home</p>`)
@@ -48,6 +51,8 @@ func newHarnessTestTree(layoutMounts *int) *Tree {
 	}, WithLayouts(shell))
 	_ = tree.Add("/about", func(_ *goxrt.Context, nav *Nav, _ Params) (goxrt.Component, bool) {
 		nav.SetTitle("About " + nav.Query("tab"))
+		nav.SetProperty("og:title", "About OG")
+		nav.SetCanonical("https://example.com/about")
 		return &styledViewComp{
 			css: ".about{margin:0}",
 			fn: func(w io.Writer) error {
@@ -92,6 +97,9 @@ func TestMountTestRouterNavigationAndLayoutState(t *testing.T) {
 	if h.Path() != "/" || h.Title() != "Home" || h.Status() != 200 {
 		t.Fatalf("initial state: path=%q title=%q status=%d", h.Path(), h.Title(), h.Status())
 	}
+	if got := h.HeadHTML(); !strings.Contains(got, `content="Home OG"`) || !strings.Contains(got, `href="https://example.com/"`) {
+		t.Fatalf("initial head = %q", got)
+	}
 
 	if err := h.Navigate("/about?tab=team"); err != nil {
 		t.Fatal(err)
@@ -101,6 +109,9 @@ func TestMountTestRouterNavigationAndLayoutState(t *testing.T) {
 	}
 	if h.Title() != "About team" {
 		t.Fatalf("title = %q", h.Title())
+	}
+	if got := h.HeadHTML(); !strings.Contains(got, `content="About OG"`) || strings.Contains(got, "Home OG") {
+		t.Fatalf("navigated head = %q", got)
 	}
 	if h.CollectedCSS() == "" {
 		t.Fatal("expected page CSS to be collected")

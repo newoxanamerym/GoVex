@@ -620,6 +620,84 @@ func TestRouterSSRStaticAndWSNavigation(t *testing.T) {
 	}
 }
 
+func TestPerRouteHeadMetadataSSRAndSPA(t *testing.T) {
+	tree := goxrouter.NewTree()
+	_ = tree.Add("/", func(_ *goxrt.Context, nav *goxrouter.Nav, _ goxrouter.Params) (goxrt.Component, bool) {
+		nav.SetTitle("Home")
+		nav.SetMeta("description", "home description")
+		nav.SetProperty("og:title", "Home OG")
+		nav.SetCanonical("https://example.com/")
+		return &staticTextComp{html: "<p>home</p>"}, true
+	})
+	_ = tree.Add("/docs/{slug}", func(_ *goxrt.Context, nav *goxrouter.Nav, p goxrouter.Params) (goxrt.Component, bool) {
+		nav.SetTitle("Docs " + p["slug"])
+		nav.SetMeta("description", "docs "+p["slug"])
+		nav.SetProperty("og:title", "Docs "+p["slug"]+" OG")
+		nav.SetCanonical("https://example.com/docs/" + p["slug"])
+		return &staticTextComp{html: "<p>docs:" + p["slug"] + "</p>"}, true
+	})
+
+	app := NewWithRouter("Example", tree)
+	app.HeadHTML = `<meta name="description" content="shared description" />
+<meta property="og:title" content="Shared OG" />
+<link rel="icon" href="/favicon.svg" />
+<link rel="canonical" href="https://example.com/" />`
+
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/docs/getting-started", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		`<title>Docs getting-started</title>`,
+		`<meta name="description" content="docs getting-started" />`,
+		`<meta property="og:title" content="Docs getting-started OG" />`,
+		`<link rel="canonical" href="https://example.com/docs/getting-started" />`,
+		`<link rel="icon" href="/favicon.svg" />`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("SSR missing %q in:\n%s", want, body)
+		}
+	}
+	for _, unwanted := range []string{"shared description", "Shared OG"} {
+		if strings.Contains(body, unwanted) {
+			t.Fatalf("SSR still contains overridden shared tag %q in:\n%s", unwanted, body)
+		}
+	}
+
+	ts := httptest.NewServer(app)
+	defer ts.Close()
+	conn, br := dialTestWS(t, ts.URL)
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+
+	initMsg := readTestWSMessage(t, br)
+	if initMsg.Head == nil || !strings.Contains(*initMsg.Head, "Home OG") {
+		t.Fatalf("initial WS patch head = %v, want Home OG", initMsg.Head)
+	}
+
+	sendTestWSMessage(t, conn, clientMessage{Type: "navigate", Path: "/docs/guide"})
+	navMsg := readTestWSMessage(t, br)
+	if navMsg.Head == nil {
+		t.Fatalf("WS navigate patch missing head: %+v", navMsg)
+	}
+	for _, want := range []string{
+		`<meta property="og:title" content="Docs guide OG" />`,
+		`<link rel="canonical" href="https://example.com/docs/guide" />`,
+		`<link rel="icon" href="/favicon.svg" />`,
+	} {
+		if !strings.Contains(*navMsg.Head, want) {
+			t.Fatalf("WS head missing %q in %q", want, *navMsg.Head)
+		}
+	}
+	for _, unwanted := range []string{"Home OG", "shared description"} {
+		if strings.Contains(*navMsg.Head, unwanted) {
+			t.Fatalf("WS head still contains %q in %q", unwanted, *navMsg.Head)
+		}
+	}
+}
+
 func TestRouterSmoothPageTransitions(t *testing.T) {
 	tree := goxrouter.NewTree()
 	_ = tree.Add("/", func(ctx *goxrt.Context, nav *goxrouter.Nav, _ goxrouter.Params) (goxrt.Component, bool) {
