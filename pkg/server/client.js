@@ -30,6 +30,83 @@
     window.dispatchEvent(new CustomEvent("gox:connection", { detail: { state } }));
   }
 
+  // SPA navigation accessibility (#94): an SPA transition has no full page
+  // load, so the new <title> must be announced via a polite live region and
+  // keyboard focus must leave the clicked nav link for the new page content.
+  // The region lives outside #gox-root (SSR shell, recreated by
+  // ensureRouteLiveRegion when missing) so DOM morphing never removes it.
+  let suppressNextRouteFocus = false;
+  let routeAnnounceTimer = null;
+
+  function ensureRouteLiveRegion() {
+    let region = document.getElementById("gox-route-live-region");
+    if (!region) {
+      region = document.createElement("div");
+      region.id = "gox-route-live-region";
+      region.className = "gox-visually-hidden";
+      region.setAttribute("role", "status");
+      region.setAttribute("aria-live", "polite");
+      region.setAttribute("aria-atomic", "true");
+      (document.body || root).appendChild(region);
+    }
+    return region;
+  }
+
+  function announceRoute(title) {
+    const text = (title || "").trim();
+    if (!text) return;
+    const region = ensureRouteLiveRegion();
+    if (routeAnnounceTimer) clearTimeout(routeAnnounceTimer);
+    // Clear, then set after a tick, so assistive tech treats a repeat of the
+    // same title on a revisit as a fresh announcement instead of no change.
+    region.textContent = "";
+    routeAnnounceTimer = setTimeout(() => {
+      routeAnnounceTimer = null;
+      region.textContent = text;
+    }, 50);
+  }
+
+  function isNaturallyFocusable(el) {
+    if (!el || el.disabled) return false;
+    const tag = el.tagName;
+    if (tag === "BUTTON" || tag === "SELECT" || tag === "TEXTAREA") return true;
+    if (tag === "INPUT" && el.type !== "hidden") return true;
+    if ((tag === "A" || tag === "AREA") && el.hasAttribute("href")) return true;
+    return !!el.isContentEditable;
+  }
+
+  // Move focus to the start of the new page content on SPA navigation only
+  // (never on ordinary state patches, where morphing preserves focus).
+  // Priority: an explicit [data-gox-focus-target] opt-in (value "none"
+  // opts out), then <main>, then the primary <h1>, then #gox-root itself.
+  // Targets get tabindex="-1" only when needed, so nothing new enters the
+  // tab order and skip-to-content links keep working exactly as authored.
+  function focusRouteTarget() {
+    let target = root.querySelector("[data-gox-focus-target]");
+    if (target && (target.getAttribute("data-gox-focus-target") || "").trim().toLowerCase() === "none") {
+      return;
+    }
+    if (!target) {
+      target = root.querySelector("main") || root.querySelector("h1") || root;
+    }
+    if (!target.hasAttribute("tabindex") && !isNaturallyFocusable(target)) {
+      target.setAttribute("tabindex", "-1");
+    }
+    try {
+      target.focus();
+    } catch {}
+  }
+
+  function handleRouteNavigation(title) {
+    const text = typeof title === "string" && title.trim() !== "" ? title : document.title;
+    announceRoute(text);
+    if (suppressNextRouteFocus) {
+      suppressNextRouteFocus = false;
+      return;
+    }
+    focusRouteTarget();
+  }
+
   function connect() {
     const isReconnect = hasConnectedOnce;
     setState(isReconnect ? "reconnecting" : "connecting");
@@ -91,6 +168,9 @@
             ? root.querySelector(`[data-gox-id="${CSS.escape(msg.target)}"]`) || root
             : root;
           morphRoot(target, msg.html);
+          if (msg.nav) {
+            handleRouteNavigation(msg.title);
+          }
         };
 
         const reduceMotion =
@@ -234,6 +314,10 @@
         const href = link.getAttribute("href") || "/";
         const replace = link.getAttribute("data-gox-replace") === "1";
         const cur = location.pathname + location.search;
+        // <router.Link noFocus> opts this navigation out of focus movement
+        // (the route title is still announced). Same-URL clicks produce no
+        // nav patch, so only arm the flag when the URL actually changes.
+        suppressNextRouteFocus = link.hasAttribute("data-gox-no-focus") && cur !== href;
         if (replace) {
           history.replaceState(null, "", href);
         } else if (cur !== href) {
@@ -253,6 +337,8 @@
   });
 
   window.addEventListener("popstate", () => {
+    // Back/forward always moves focus to the restored page content.
+    suppressNextRouteFocus = false;
     send({ type: "navigate", path: location.pathname + location.search });
   });
 
