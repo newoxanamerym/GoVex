@@ -38,6 +38,14 @@ These typed `string` fields cover common layout and animation properties that pr
 | `ZIndex` | `z-index` |
 | `Overflow` | `overflow` |
 | `BoxSizing` | `box-sizing` |
+| `GridCols`, `GridTemplateColumns` | `grid-template-columns` (`GridTemplateColumns` wins when both are set) |
+| `GridTemplateRows` | `grid-template-rows` |
+| `GridColumn`, `GridRow` | `grid-column`, `grid-row` |
+| `GridAutoFlow` | `grid-auto-flow` |
+| `Cursor` | `cursor` |
+| `UserSelect` | `user-select` |
+| `Transition` | `transition` |
+| `BackdropFilter` | `backdrop-filter` |
 | `Transform` | `transform` |
 | `Animation` | `animation` |
 | `FlexGrow` | `flex-grow` |
