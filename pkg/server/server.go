@@ -113,6 +113,16 @@ type App struct {
 	mux            *http.ServeMux
 	middlewares    []func(http.Handler) http.Handler
 	handler        http.Handler
+
+	shuttingDown atomic.Bool
+	shutdownMu   sync.Mutex
+	wsMu         sync.Mutex
+	wsSessions   map[*wsSession]struct{} // Active WebSocket sessions eligible for shutdown drain
+	httpSrv      atomic.Pointer[http.Server]
+
+	reqMu    sync.Mutex
+	inFlight int           // Requests currently being served (HTTP + hijacked WebSocket handlers)
+	idleCh   chan struct{} // Closed + cleared when inFlight drops to zero
 }
 
 const (
@@ -235,12 +245,58 @@ func (a *App) docLang() string {
 }
 
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.beginRequest()
+	defer a.endRequest()
+
 	a.applySecurityHeaders(w)
 	h := a.handler
 	if h == nil {
 		h = a.mux
 	}
 	h.ServeHTTP(w, r)
+}
+
+// beginRequest registers an in-flight request for shutdown draining.
+func (a *App) beginRequest() {
+	a.reqMu.Lock()
+	a.inFlight++
+	a.reqMu.Unlock()
+}
+
+// endRequest marks an in-flight request complete, releasing Shutdown when idle.
+func (a *App) endRequest() {
+	a.reqMu.Lock()
+	a.inFlight--
+	if a.inFlight == 0 && a.idleCh != nil {
+		close(a.idleCh)
+		a.idleCh = nil
+	}
+	a.reqMu.Unlock()
+}
+
+// inFlightDone returns a channel closed once no requests are in flight.
+func (a *App) inFlightDone() <-chan struct{} {
+	a.reqMu.Lock()
+	defer a.reqMu.Unlock()
+	if a.inFlight == 0 {
+		ch := make(chan struct{})
+		close(ch)
+		return ch
+	}
+	if a.idleCh == nil {
+		a.idleCh = make(chan struct{})
+	}
+	return a.idleCh
+}
+
+// waitRequests blocks until all in-flight requests finish or ctx expires.
+func (a *App) waitRequests(ctx context.Context) error {
+	select {
+	case <-a.inFlightDone():
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // ActiveSessions returns the number of currently active WebSocket tab sessions.
@@ -284,9 +340,28 @@ func escapeStyleContent(css string) string {
 	return b.String()
 }
 
+// defaultShutdownTimeout bounds graceful shutdown once a shutdown signal arrives.
+const defaultShutdownTimeout = 5 * time.Second
+
 // ListenAndServe starts the GoX HTTP/WebSocket server.
 // If GOX_ADDR is set (e.g. by `govex dev`), it overrides addr.
+// On SIGINT/SIGTERM it drains in-flight HTTP requests, sends WebSocket close
+// frames (1001 Going Away), and shuts down within a bounded timeout.
 func (a *App) ListenAndServe(addr string) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return a.ListenAndServeContext(ctx, addr, defaultShutdownTimeout)
+}
+
+// ListenAndServeContext is ListenAndServe with caller-supplied shutdown trigger
+// and a bounded shutdownTimeout for draining HTTP + WebSocket connections.
+func (a *App) ListenAndServeContext(ctx context.Context, addr string, shutdownTimeout time.Duration) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if shutdownTimeout <= 0 {
+		shutdownTimeout = defaultShutdownTimeout
+	}
 	if envAddr := os.Getenv("GOX_ADDR"); envAddr != "" {
 		addr = envAddr
 	}
@@ -302,9 +377,8 @@ func (a *App) ListenAndServe(addr string) error {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	a.httpSrv.Store(srv)
+	defer a.httpSrv.CompareAndSwap(srv, nil)
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -320,11 +394,141 @@ func (a *App) ListenAndServe(addr string) error {
 	case err := <-errCh:
 		return err
 	case <-ctx.Done():
-		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		shutCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
-		_ = srv.Shutdown(shutCtx)
-		return <-errCh
+		shutdownErr := a.Shutdown(shutCtx)
+		serveErr := <-errCh
+		return errors.Join(serveErr, shutdownErr)
 	}
+}
+
+// Shutdown gracefully stops the server: it stops accepting new connections,
+// drains in-flight HTTP requests, and sends active WebSocket sessions a clean
+// close frame (1001 Going Away) before closing them. Shutdown returns when all
+// connections have drained or ctx expires, whichever comes first.
+func (a *App) Shutdown(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	a.shutdownMu.Lock()
+	defer a.shutdownMu.Unlock()
+
+	a.shuttingDown.Store(true)
+
+	var httpErr, reqErr, wsErr error
+	var wg sync.WaitGroup
+
+	if srv := a.httpSrv.Load(); srv != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			httpErr = srv.Shutdown(ctx)
+		}()
+	}
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		reqErr = a.waitRequests(ctx)
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		wsErr = a.shutdownWebSockets(ctx)
+	}()
+
+	wg.Wait()
+	return errors.Join(httpErr, reqErr, wsErr)
+}
+
+// shutdownWebSockets sends a 1001 Going Away close frame to every active
+// WebSocket session, cancels session work, closes connections, and waits for
+// session teardown, bounded by ctx.
+func (a *App) shutdownWebSockets(ctx context.Context) error {
+	a.wsMu.Lock()
+	sessions := make([]*wsSession, 0, len(a.wsSessions))
+	for s := range a.wsSessions {
+		sessions = append(sessions, s)
+	}
+	a.wsMu.Unlock()
+
+	if len(sessions) == 0 {
+		return nil
+	}
+
+	closeAll := func() {
+		for _, s := range sessions {
+			s.cancel()
+			_ = s.ws.Close()
+		}
+	}
+
+	sendsDone := make(chan struct{})
+	var sendWG sync.WaitGroup
+	for _, s := range sessions {
+		sendWG.Add(1)
+		go func(s *wsSession) {
+			defer sendWG.Done()
+			_ = s.ws.WriteClose(wsCloseGoingAway)
+			s.cancel()
+			_ = s.ws.Close()
+		}(s)
+	}
+	go func() {
+		sendWG.Wait()
+		close(sendsDone)
+	}()
+
+	var shutdownErr error
+
+	select {
+	case <-sendsDone:
+	case <-ctx.Done():
+		shutdownErr = ctx.Err()
+		closeAll()
+	}
+
+	allDone := make(chan struct{})
+	go func() {
+		for _, s := range sessions {
+			<-s.done
+		}
+		close(allDone)
+	}()
+
+	select {
+	case <-allDone:
+	case <-ctx.Done():
+		closeAll()
+		if shutdownErr == nil {
+			shutdownErr = ctx.Err()
+		}
+	}
+
+	return shutdownErr
+}
+
+// registerWSSession tracks an active WebSocket session for shutdown drain.
+// It reports false when shutdown has already begun.
+func (a *App) registerWSSession(s *wsSession) bool {
+	a.wsMu.Lock()
+	defer a.wsMu.Unlock()
+	if a.shuttingDown.Load() {
+		return false
+	}
+	if a.wsSessions == nil {
+		a.wsSessions = make(map[*wsSession]struct{})
+	}
+	a.wsSessions[s] = struct{}{}
+	return true
+}
+
+func (a *App) unregisterWSSession(s *wsSession) {
+	a.wsMu.Lock()
+	delete(a.wsSessions, s)
+	a.wsMu.Unlock()
 }
 
 func (a *App) handleClientJS(w http.ResponseWriter, r *http.Request) {
@@ -552,6 +756,7 @@ type wsSession struct {
 	evalSeq          atomic.Uint64
 	pendingMu        sync.Mutex
 	pending          map[string]chan jsEvalResult
+	done             chan struct{} // Closed when the session handler has returned
 }
 
 const (
@@ -567,6 +772,10 @@ func (a *App) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	if !check(r) {
 		http.Error(w, "websocket origin not allowed", http.StatusForbidden)
+		return
+	}
+	if a.shuttingDown.Load() {
+		http.Error(w, "server shutting down", http.StatusServiceUnavailable)
 		return
 	}
 
@@ -587,7 +796,6 @@ func (a *App) handleWS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	defer a.activeSessions.Add(-1)
 
 	ctx, cancel := context.WithCancel(r.Context())
 	sess := &wsSession{
@@ -599,9 +807,17 @@ func (a *App) handleWS(w http.ResponseWriter, r *http.Request) {
 		events:     make(chan clientMessage, wsEventQueueSize),
 		bindNotify: make(chan struct{}, 1),
 		pending:    make(map[string]chan jsEvalResult),
+		done:       make(chan struct{}),
 	}
 	sess.rtCtx.ReqCtx = ctx
 	sess.rtCtx.Bridge = sess
+
+	if !a.registerWSSession(sess) {
+		a.activeSessions.Add(-1)
+		cancel()
+		_ = ws.Close()
+		return
+	}
 
 	initLoc := r.URL.Query().Get("path")
 	initPath, initQuery := splitWSPath(initLoc)
@@ -625,6 +841,9 @@ func (a *App) handleWS(w http.ResponseWriter, r *http.Request) {
 		cancel()
 		_ = ws.Close()
 		sess.failAllPending(errors.New("websocket disconnected"))
+		a.unregisterWSSession(sess)
+		a.activeSessions.Add(-1)
+		close(sess.done)
 	}()
 
 	// Dedicated per-session event worker serializes state mutations without blocking the WS read loop for @js[T](...)
