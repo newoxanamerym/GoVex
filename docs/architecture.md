@@ -72,6 +72,7 @@ During each render pass in `wsSession.pushPatch` and `handleIndex`:
 - `App.Use(mw ...func(http.Handler) http.Handler)` wraps the underlying `http.ServeMux` in registration order (first registered runs outermost) across SSR, static, WebSocket, and custom routes.
 - `upgradeWebSocket` uses `http.NewResponseController(w).Hijack()`, so middleware that wraps `http.ResponseWriter` while implementing `Unwrap() http.ResponseWriter` preserves WebSocket hijacking on `/_gox/ws`.
 - `App.Handle(pattern, handler)` and `App.HandleFunc(pattern, fn)` register custom endpoints on the underlying `http.ServeMux` alongside GoVex routes (`/` catch-all, `/_gox/client.js`, `/_gox/ws`).
+- `App.ListenAndServe(addr)` shuts down gracefully on `SIGINT`/`SIGTERM`. `App.Shutdown(ctx)` stops accepting connections, drains in-flight requests, sends active WebSocket sessions a `1001 Going Away` close frame, and returns when connections drain or `ctx` expires. `App.ListenAndServeContext(ctx, addr, timeout)` accepts a caller-supplied shutdown trigger and bounded timeout. Generated server binaries wire `signal.NotifyContext` for `SIGINT`/`SIGTERM` with a 10s shutdown bound.
 
 ---
 
