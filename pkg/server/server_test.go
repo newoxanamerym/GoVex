@@ -111,6 +111,62 @@ func TestConnectionStateAndReconnectJitter(t *testing.T) {
 	}
 }
 
+// TestPendingAttributeContract checks that client.js marks the trigger of a
+// dispatched event as pending until its seq is acknowledged, clears the flag on
+// acknowledgement or socket loss, and that the server echoes event seqs in acks.
+func TestPendingAttributeContract(t *testing.T) {
+	app := New("PendingTest", func(ctx *goxrt.Context) goxrt.Component {
+		return &counterTestComp{ctx: ctx, count: 1, label: "GoX"}
+	})
+
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if strings.Contains(rec.Body.String(), "data-gox-pending") {
+		t.Fatalf("SSR HTML must not start with pending elements: %s", rec.Body.String())
+	}
+
+	recJS := httptest.NewRecorder()
+	app.ServeHTTP(recJS, httptest.NewRequest(http.MethodGet, "/_gox/client.js", nil))
+	js := recJS.Body.String()
+	for _, marker := range []string{
+		`const pendingEls = new Map()`,
+		`el.setAttribute("data-gox-pending", "1")`,
+		`if (!pendingEls.delete(el)) return;`,
+		`el.removeAttribute("data-gox-pending")`,
+		`if (seq <= lastAck) clearPending(el);`,
+		`clearPendingThroughAck();`,
+		`clearAllPending();`,
+		`markPending(srvTarget, seq);`,
+		`markPending(form, seq);`,
+		`attr.name === "data-gox-pending" && pendingEls.has(cur)`,
+		"ws.onclose = async () => {\n      clearAllPending();",
+		"if (isReconnect) {\n        clearAllPending();",
+	} {
+		if !strings.Contains(js, marker) {
+			t.Fatalf("expected %q in /_gox/client.js", marker)
+		}
+	}
+	if n := strings.Count(js, "markPending("); n < 6 {
+		t.Fatalf("expected markPending on every event dispatch site, found %d calls", n)
+	}
+
+	ts := httptest.NewServer(app)
+	defer ts.Close()
+	conn, br := dialTestWS(t, ts.URL)
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+
+	init := readTestWSMessage(t, br)
+	if !strings.Contains(init.HTML, "GoX:1") {
+		t.Fatalf("unexpected initial patch: %+v", init)
+	}
+	sendTestWSMessage(t, conn, clientMessage{Type: "event", ID: "inc", Seq: 7})
+	msg := readTestWSMessage(t, br)
+	if msg.Ack != 7 || !strings.Contains(msg.HTML, "GoX:2") {
+		t.Fatalf("event ack = %d, html = %q; want ack 7 so client can clear data-gox-pending", msg.Ack, msg.HTML)
+	}
+}
+
 func TestWebSocketLiveEventAndJSEval(t *testing.T) {
 	app := New("Test", func(ctx *goxrt.Context) goxrt.Component {
 		return &counterTestComp{ctx: ctx, count: 1, label: "Init"}

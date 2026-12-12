@@ -14,6 +14,33 @@
   let clientSeq = 0;
   let lastAck = 0;
   const debounceTimers = new Map();
+  const pendingEls = new Map();
+
+  // Mark an event's trigger as pending until the server acknowledges its seq,
+  // so apps can show loading/disabled states with [data-gox-pending] in pure CSS.
+  function markPending(el, seq) {
+    clearPending(el);
+    pendingEls.set(el, seq);
+    el.setAttribute("data-gox-pending", "1");
+  }
+
+  function clearPending(el) {
+    if (!pendingEls.delete(el)) return;
+    el.removeAttribute("data-gox-pending");
+  }
+
+  function clearPendingThroughAck() {
+    for (const [el, seq] of pendingEls) {
+      if (seq <= lastAck) clearPending(el);
+    }
+  }
+
+  function clearAllPending() {
+    for (const el of pendingEls.keys()) {
+      el.removeAttribute("data-gox-pending");
+    }
+    pendingEls.clear();
+  }
 
   function clearAllDebounces() {
     for (const timer of debounceTimers.values()) {
@@ -40,6 +67,7 @@
     ws.onopen = () => {
       retryDelay = 150;
       if (isReconnect) {
+        clearAllPending();
         if (isDev) {
           // Dev server restarted (e.g. govex dev binary swap) — reload cleanly for fresh CSS + state
           location.reload();
@@ -63,6 +91,7 @@
       if (msg.type === "patch") {
         if (typeof msg.ack === "number" && msg.ack > lastAck) {
           lastAck = msg.ack;
+          clearPendingThroughAck();
         }
         const applyPatch = () => {
           if (typeof msg.title === "string" && msg.title !== "" && document.title !== msg.title) {
@@ -145,6 +174,7 @@
     };
 
     ws.onclose = async () => {
+      clearAllPending();
       if (isDev) {
         // In `govex dev`, if the rebuild failed, reload immediately to show the Error Overlay
         try {
@@ -212,6 +242,7 @@
 
     if (target.hasAttribute("data-gox-on-input")) {
       const id = target.getAttribute("data-gox-on-input");
+      markPending(target, seq);
       send({ type: "event", id, value: val, seq, binds: collectBinds(root, seq) });
       return;
     }
@@ -248,6 +279,7 @@
     if (srvTarget && root.contains(srvTarget)) {
       const id = srvTarget.getAttribute("data-gox-on-click");
       const seq = ++clientSeq;
+      markPending(srvTarget, seq);
       send({ type: "event", id, seq, binds: collectBinds(root, seq) });
     }
   });
@@ -264,6 +296,7 @@
     clearAllDebounces();
     const id = form.getAttribute("data-gox-on-submit");
     const seq = ++clientSeq;
+    markPending(form, seq);
     send({ type: "event", id, seq, binds: collectBinds(root, seq) });
   });
 
@@ -333,6 +366,7 @@
       const seq = ++clientSeq;
       target.__goxLastSent = val;
       target.__goxSentSeq = seq;
+      markPending(target, seq);
       send({ type: "event", id, value: val, seq, binds: collectBinds(root, seq) });
       return;
     }
@@ -366,6 +400,7 @@
       const seq = ++clientSeq;
       const payload = { type: "event", id, seq, binds: collectBinds(root, seq) };
       if (withKey) payload.value = e.key;
+      markPending(target, seq);
       send(payload);
     });
   }
@@ -551,6 +586,9 @@
       }
       for (const attr of Array.from(cur.attributes)) {
         if (isTextControl && attr.name === "value" && !shouldSyncVal) {
+          continue;
+        }
+        if (attr.name === "data-gox-pending" && pendingEls.has(cur)) {
           continue;
         }
         if (!next.hasAttribute(attr.name)) {

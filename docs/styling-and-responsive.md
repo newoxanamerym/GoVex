@@ -164,6 +164,14 @@ Each change is also announced on `window`, for code that needs to react:
 window.addEventListener("gox:connection", (ev) => console.log(ev.detail.state));
 ```
 
+## Pending Event Feedback (`data-gox-pending`)
+
+A button, form, or input that dispatched a server event carries `data-gox-pending="1"` until the matching acknowledgement arrives, or until the socket disconnects. Loading and disabled states need no JavaScript:
+
+```css
+[data-gox-pending] { opacity: 0.7; pointer-events: none; }
+```
+
 ## Sharing Styles Across `.gox` Components via a Go Package
 
 You can centralize reusable `styles.Style` values, `Keyframes`, and helper functions in a plain Go package and import them from multiple `.gox` components.
